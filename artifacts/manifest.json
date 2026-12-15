@@ -1,0 +1,139 @@
+{
+  "format": 1,
+  "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+  "created": "2026-12-15T18:43:02Z",
+  "harness": {
+    "name": "pele-harness",
+    "model_api": "openai-compatible/iceman-contributor-free",
+    "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
+    "files": {
+      ".gitignore": "100644 fda3ba9bfb473fac576abce66431240652b74131",
+      "LICENSE": "100644 261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
+      "README.md": "100644 4575d0fd14da44e2224f8844fea38364dade4e05",
+      "harness.py": "100644 2edffe9afb48ea4f8e3408445bf46365a3905b1e",
+      "preflight.py": "100644 614c70d5387eeb685af6d58cec4116c9a620d723",
+      "requirements.txt": "100644 13ba6dbe5a230d71da63dd42ee49e86f580056dc",
+      "serve.py": "100644 0f158c42a61140a2c3cc41899e79558a4ad15b94",
+      "submission.yaml": "100644 2630169a930c964538b1454f4945d3ab84a51f71",
+      "taskbridge.py": "100644 26cc3d6cf8dbcaed859731ce9a6881f4ca8bfe40",
+      "tests/test_budget.py": "100644 e8cdc90dda95010e4c3fb1a06eb9717ea36eccf6",
+      "tests/test_preflight.py": "100644 3d08a62e7f9f775a8824cb8c9cbe25a6718e64da"
+    },
+    "commit": "914d8702504a4ebba918d49aaaf9ae7894e1cf3e",
+    "dirty": false
+  },
+  "tasks": {
+    "roof-deck-design": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "roof-v2",
+      "trial": "roof-deck-design__iV5gpW4",
+      "ended": "ok",
+      "reward": 0.17381,
+      "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
+      "files": {
+        "filesystem/final_batch4__structural_task7_roof_deck_design__blind/output/submission.zip": "9e047a42744fde5eb5abd54bc081ae65e1c23a8e"
+      },
+      "final_message": "4c52665991d61868382cd209aa19c32066f0abf4",
+      "deleted": [],
+      "skipped": []
+    },
+    "cooling-water-flush-plan": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "cooling-v2",
+      "trial": "cooling-water-flush-plan__sZux836",
+      "ended": "ok",
+      "reward": 0.163889,
+      "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
+      "files": {
+        "filesystem/final_batch4__mechanical_task5_pcw_flush_mop__blind/output/submission.zip": "feef1b0d452bdbda0eb4f91867e375533b28cfbb"
+      },
+      "final_message": "70a64dcfb315c88e88d824c844d9892f6e6c9037",
+      "deleted": [],
+      "skipped": []
+    },
+    "seismic-diaphragm-shear": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "seismic-v2",
+      "trial": "seismic-diaphragm-shear__yibeM9M",
+      "ended": "ok",
+      "reward": 0.164706,
+      "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
+      "files": {
+        "filesystem/final_batch4__structural_task6_seismic_diaphragm_shear__blind/output/submission.zip": "6f3f3b1c5c72c4ec2934c58b2773d92f92078e34"
+      },
+      "final_message": "8d77b92783b58bec2f4b68fde1d31d0261e2b390",
+      "deleted": [],
+      "skipped": []
+    },
+    "data-hall-mep-routing": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "mep-routing-v2",
+      "trial": "data-hall-mep-routing__jhCxw2c",
+      "ended": "ok",
+      "reward": 0.0,
+      "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
+      "files": {
+        "app/files/dc_model__hall_seed000_d000__mep_routing/output/solution.py": "9f918accef6db974df1b0557452c7a177546f5ab"
+      },
+      "final_message": "d9212e2be83e678608941ed283ffad12291a811d",
+      "deleted": [],
+      "skipped": []
+    },
+    "division-26-specifications": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "division-v2",
+      "trial": "division-26-specifications__AjccXTi",
+      "ended": "ok",
+      "reward": 0.126495,
+      "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
+      "files": {
+        "filesystem/final_batch4__electrical_task8_electrical_specs__blind/output/submission.zip": "3c0cb205e0a553de68c94385c1e3c5a465d3c06f"
+      },
+      "final_message": "c2982139891723df5a93860edb754fef1fc77664",
+      "deleted": [],
+      "skipped": []
+    },
+    "data-hall-device-takeoff": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "takeoff-v2",
+      "trial": "data-hall-device-takeoff__UEspxqK",
+      "ended": "ok",
+      "reward": 0.0,
+      "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
+      "files": {
+        "filesystem/final_batch4__electrical_task17_ec_0205_d100__blind/output/submission.zip": "923ac52a2e939e3064556d874cb348f6d6f05b53"
+      },
+      "final_message": "682b4979aa21b3a49576d99a39c03b2215d8793d",
+      "deleted": [],
+      "skipped": []
+    },
+    "mv-conveyance-study": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "mv-v2",
+      "trial": "mv-conveyance-study__UPQ6dcX",
+      "ended": "ok",
+      "reward": 0.113778,
+      "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
+      "files": {
+        "filesystem/final_batch4__electrical_task12_conveyance_study__blind/output/submission.zip": "065212137e72727a0c85b19f6d6df99fc6568c4c"
+      },
+      "final_message": "94b435732e60f9d8c0f1f3551d6ea8524ed77db6",
+      "deleted": [],
+      "skipped": []
+    },
+    "data-hall-mep-routing-offset": {
+      "run": "mep-offset-v2",
+      "trial": "data-hall-mep-routing-offset__XkYvbJA",
+      "ended": "ok",
+      "reward": 0.0,
+      "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "files": {
+        "app/files/dc_model__hall_seed005_d100__mep_routing/output/solution.py": "1c459c9f438503374a144d2a289e322ec921a386"
+      },
+      "final_message": "b123ff2b627fd8b0eca1e4441f70d59eb57c921a",
+      "deleted": [],
+      "skipped": []
+    }
+  }
+}
