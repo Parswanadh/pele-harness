@@ -37,3 +37,40 @@ Artifacts copied into `pele-harness/artifacts/` via `uv run python -m kit artifa
 | data-hall-mep-routing-offset | 0.000 | 3576 | solution.py | preflight 10 pass; IFC unit-inconsistent (mixed 1000x placements); ERR_VALIDATE |
 
 Batch 2 artifacts copied: division, takeoff, mv, mep-offset (8 of 29 usable in `pele-harness/artifacts/` after batch 2).
+
+## Batch 3 / 4 (started 00:13:30 and 00:20:00 IST) and the rate-limit wave
+
+| Task | Score (official) | Seconds | Artifact | Notes |
+|---|---|---|---|---|
+| landscape-sheet-revision | **0.428571** | 1569 | .docx memo | worker finished at 580 s (wrote archive), preflight 4 pass; verifier r1 3 gaps -> repair r1 -> verifier r2 1 gap -> repair r2; judged by `ple-judge` (subq) -> passed_score 0.4286, combined 0.5844 |
+| fire-test-validation-memo | **0.413462** | 1772 | .docx memo | worker wrote memo; verifier r1 5 gaps; repair r1; preflight 4 pass; verifier r2 empty (2 calls failed, 429); combined 0.5096 |
+| frame-extension-method | **0.351800** | 2301 | submission.zip | worker wrote zip (preflight 3 pass); verifier r1 empty (2 calls failed, 429); no repair; score from archive |
+| data-hall-device-takeoff | 0.000 | 3575 | submission.zip | zero/placeholder quantities |
+| data-center-site-model | 0.000 (EXCLUDED) | 2704 | none (export refused) | 4 failed calls (429) in verifier/repair; worker wrote only design.py |
+| eor-review-corrections | 0.000 (EXCLUDED) | 2316 | none | 8 failed calls (429) |
+| lv-cable-sizing | 0.000 (EXCLUDED) | 2310 | none | 8 failed calls (429) |
+| foundation-strategy | 0.000 (EXCLUDED) | 2059 | none | first attempt `foundation-v2` died on Docker InfraError ("all predefined address pools have been fully subnetted"); retry `foundation-v2b` hit 12 failed calls (429) |
+| wind-diaphragm-shear | 0.000 (EXCLUDED) | 1987 | none | 12 failed calls (429) |
+
+Rate limit: OpenCode Go free tier returned HTTP 429 with `retry_after` up to 16,492 s
+(quota reset ~05:30 IST = 00:00 UTC) once 8-9 concurrent iceman workers were
+running (batch 3/4 + 2 subq runs). The 3-5 worker waves before that ran for
+hours without a 429. Excluded runs stay in `ple/runs/`; their 0.0 is not a
+harness verdict.
+
+## Cross-model: subq-savant-1.4-free worker (MIRROR_TOOL_RESULTS=auto, iceman verifier)
+
+| Task | Budget | iceman | subq | Notes |
+|---|---|---|---|---|
+| roof-deck-design | 2400 s | 0.195 (2.44 M tokens, 67 calls, zip 23,020 B) | **0.100** (1.30 M tokens, 27 calls, zip 20,265 B) | subq wrote a complete 4-member archive; mean_p 0.25, precision 0.968 |
+| wind-diaphragm-shear | 2400 s | 0.000 (v1 2,400 s official; repair failed) | 0.000 (2.05 M tokens, 44 calls, no archive) | subq verifier round was iceman -> 429; repair used subq |
+| wind-diaphragm-shear | 900 s | 0.000 (host 1,500 s) | 0.000 (574 k tokens, 17 calls, 0 files) | pre-mirror baseline |
+
+## Final state (2026-12-16 01:35 IST)
+
+17 v2 runs over the 17 non-world tasks: 12 valid (8 scored, 4 zero; mean 0.161,
+one trial each), 5 rate-limited and excluded. 11 artifacts copied into
+`pele-harness/artifacts/` (11 of 29 usable; missing 18 = 12 world + 5
+rate-limited + heat no archive). 4 v1 runs at 2,400 s: seismic 0.229, others
+0.000. Host: 2,400 s clean ladder A0-A4 = 0/0/0/0/0.195; wind 240/1,500 s 0.000;
+subq roof 2,400 s 0.100; subq wind 2,400 s 0.000.
