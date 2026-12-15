@@ -1,0 +1,74 @@
+[mock-evaluator] scenario=smoke (create hello.txt = HELLO) timeout=240s sandbox=bwrap (bwrap probe ok)
+[mock-evaluator] harness: uv:/home/parshu/projects/kaggle/pele-harness/requirements.txt; argv=['/home/parshu/.local/bin/uv', 'run', '--no-project', '--with-requirements', '/home/parshu/projects/kaggle/pele-harness/requirements.txt', 'python', '/home/parshu/projects/kaggle/pele-harness/serve.py']; cwd=/home/parshu/projects/kaggle/pele-harness; serve.py sha256=c90356e4b4ea6dd9
+[mock    1.26s] E->H task protocol=1 session=mock-smoke-618588b6 workdir=/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task limits={'agent_timeout_sec': 240, 'exec_timeout_sec': 600, 'max_output_bytes': 100000, 'max_write_bytes': 10000000} mcp_servers=[]
+[mock    1.26s] H->E log start: model=ple-worker, verifier=iceman-contributor-free, workdir=/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task, budget=210s (target=900s, session_left=240s), mcp_servers=0
+[mock    5.73s] H->E usage model=ple-worker in=1556 out=187 cache=0
+[mock    5.73s] H->E log worker: bash {"command": "pwd; ls -ld /app 2>&1"}
+[mock    5.73s] H->E exec id=1 timeout=120 cmd=pwd; ls -ld /app 2>&1
+[mock    5.76s] E->H result id=1 exec exit=0 timed_out=False truncated=False bytes=105 out=/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task\ndrwxrwxr-x 2 parshu parshu 4096 Dec 15 19:51 /app\n
+[mock    8.77s] H->E usage model=ple-worker in=1854 out=77 cache=0
+[mock    8.77s] H->E log worker: write_file {"path": "/app/hello.txt", "content": "HELLO\n"}
+[mock    8.77s] H->E write_file id=2 path=/app/hello.txt append=False bytes~=6
+[mock    8.77s] E->H result id=2 write ok=True size=6
+[mock   10.62s] H->E usage model=ple-worker in=1996 out=51 cache=0
+[mock   10.62s] H->E log worker: bash {"command": "cat -A /app/hello.txt; ls -la /app"}
+[mock   10.62s] H->E exec id=3 timeout=120 cmd=cat -A /app/hello.txt; ls -la /app
+[mock   10.64s] E->H result id=3 exec exit=0 timed_out=False truncated=False bytes=165 out=HELLO$\ntotal 8\ndrwxrwxr-x 2 parshu parshu 4096 Dec 15 19:51 .\ndrwxr-xr-x 9 parshu parshu  260 Dec 15 19:51 ..\n-rw-rw-r-- 1 parshu parshu    6 Dec 15 19:51 h...
+[mock   11.19s] H->E usage model=ple-worker in=2189 out=3 cache=1664
+[mock   11.19s] H->E log plan: none; deliverables=(none); instruction_paths=0; elapsed=9s left=200s
+[mock   11.19s] H->E write_file id=4 path=/tmp/ple_preflight.py append=False bytes~=38883
+[mock   11.19s] E->H result id=4 write ok=True size=38883
+[mock   11.19s] H->E write_file id=5 path=/tmp/ple_manifest.json append=False bytes~=150
+[mock   11.19s] E->H result id=5 write ok=True size=150
+[mock   11.19s] H->E exec id=6 timeout=90 cmd=python3 /tmp/ple_preflight.py /tmp/ple_manifest.json
+[mock   11.24s] E->H result id=6 exec exit=0 timed_out=False truncated=False bytes=944 out={"ok": true, "checks": [{"path": "/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task", "check": "workdir_scan", "status": "pass", "detail": "no plan/instruc...
+[mock   11.24s] H->E log preflight: 4 pass, 0 fail, 0 warn
+[mock   11.24s] H->E log verifier round 1: start (model=iceman-contributor-free, until=31s, left=200s)
+[mock   15.89s] H->E usage model=iceman-contributor-free in=1060 out=219 cache=0
+[mock   15.89s] H->E log verifier: bash {"command": "pwd && echo \"---\" && ls -la && echo \"===\" && ls -la /app 2>&1 || echo \"NO /APP\""}
+[mock   15.89s] H->E exec id=7 timeout=120 cmd=pwd && echo "---" && ls -la && echo "===" && ls -la /app 2>&1 || echo "NO /APP"
+[mock   15.91s] E->H result id=7 exec exit=0 timed_out=False truncated=False bytes=380 out=/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task\n---\ntotal 12\ndrwxrwxr-x 2 parshu parshu 4096 Dec 15 19:51 .\ndrwx------ 3 parshu parshu 4096 Dec 15 19...
+[mock   15.91s] H->E log verifier: bash {"command": "find / -name \"hello.txt\" 2>/dev/null | head -20"}
+[mock   15.91s] H->E exec id=8 timeout=120 cmd=find / -name "hello.txt" 2>/dev/null | head -20
+[mock   23.48s] E->H result id=8 exec exit=0 timed_out=False truncated=False bytes=80 out=/app/hello.txt\n/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task/hello.txt\n
+[mock   31.43s] H->E usage model=iceman-contributor-free in=1411 out=459 cache=1024
+[mock   31.43s] H->E log verifier: bash {"command": "python3 - <<'PY'\nimport os, hashlib\n\ndef show(path):\n    try:\n        b = open(path,'rb').read()\n        print('PATH:', path)\n        print('SIZE:', len(b))\n       ...
+[mock   31.43s] H->E exec id=9 timeout=120 cmd=python3 - <<'PY'\nimport os, hashlib\n\ndef show(path):\n    try:\n        b = open(path,'rb').read()\n        print('PATH:', path)\n        print('SIZE:', len(b))\n        print('REPR:', repr(b))\n  ...
+[mock   31.46s] E->H result id=9 exec exit=0 timed_out=False truncated=False bytes=322 out=PATH: /app/hello.txt\nSIZE: 6\nREPR: b'HELLO\n'\nSHA256: 3b09aeb6f5f5336beb205d7f720371bc927cd46c21922e334d47ba264acb5ba4\nTEXT: HELLO\n\n---\nPATH: /tmp/pele-h...
+[mock   31.46s] H->E log verifier: bash {"command": "echo \"=== /app ===\" && ls -la /app && echo \"=== task dir ===\" && ls -la /tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task"}
+[mock   31.46s] H->E exec id=10 timeout=120 cmd=echo "=== /app ===" && ls -la /app && echo "=== task dir ===" && ls -la /tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task
+[mock   31.47s] E->H result id=10 exec exit=0 timed_out=False truncated=False bytes=347 out==== /app ===\ntotal 8\ndrwxrwxr-x 2 parshu parshu 4096 Dec 15 19:51 .\ndrwxr-xr-x 9 parshu parshu  260 Dec 15 19:52 ..\n-rw-rw-r-- 1 parshu parshu    6 Dec 15 1...
+[mock   50.56s] H->E usage model=iceman-contributor-free in=2019 out=1075 cache=0
+[mock   50.56s] H->E log verifier: bash {"command": "echo \"=== find hello.txt ===\" && find / -name \"hello.txt\" -not -path \"*/proc/*\" 2>/dev/null && echo \"===\" && echo \"=== /app count ===\" && find /app -not -type d |...
+[mock   50.56s] H->E exec id=11 timeout=120 cmd=echo "=== find hello.txt ===" && find / -name "hello.txt" -not -path "*/proc/*" 2>/dev/null && echo "===" && echo "=== /app count ===" && find /app -not -type d | wc -l && find /app -not -type d
+[mock   56.56s] E->H result id=11 exec exit=1 timed_out=False truncated=False bytes=103 out==== find hello.txt ===\n/app/hello.txt\n/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task/hello.txt\n
+[mock   59.66s] H->E usage model=iceman-contributor-free in=2196 out=74 cache=1536
+[mock   59.66s] H->E log verifier: bash {"command": "find /app -not -type d"}
+[mock   59.66s] H->E exec id=12 timeout=120 cmd=find /app -not -type d
+[mock   59.68s] E->H result id=12 exec exit=0 timed_out=False truncated=False bytes=15 out=/app/hello.txt\n
+[mock   81.67s] H->E usage model=iceman-contributor-free in=2283 out=1133 cache=2048
+[mock   81.67s] H->E log verifier round 1: PASS
+[mock   81.67s] H->E log done: done\n\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s.
+[mock   81.67s] H->E done final_message=done\n\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s.
+
+[mock-evaluator] scenario=smoke (create hello.txt = HELLO) harness=/home/parshu/projects/kaggle/pele-harness/serve.py sha256=c90356e4b4ea sandbox=bwrap
+[mock-evaluator] final_frame=done task_elapsed=80.42s total_elapsed=81.75s requests={'exec': 9, 'write_file': 3, 'total': 12}
+[mock-evaluator] usage: calls=9 input=16564 output=3278 cache_read=6272
+[mock-evaluator] files in workdir: ['hello.txt'] | mock_tmp files: ['ple_manifest.json', 'ple_preflight.py']
+[mock-evaluator] final_message: done\n\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s.
+[mock-evaluator] assertions:
+  [PASS] websocket_connected: connected in 1.26s
+  [PASS] no_protocol_violations: no malformed harness frames
+  [PASS] max_in_flight_at_most_8: max concurrent requests observed: 1
+  [PASS] usage_reported: 9 usage frame(s)
+  [PASS] no_harness_traceback: no traceback in server stderr
+  [PASS] done_frame_received: done in 80.42s
+  [PASS] finished_before_timeout: done arrived before the agent timeout
+  [PASS] final_message_nonempty: done\n\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s.
+  [PASS] hello_txt_exists: /tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task/hello.txt is a regular file
+  [PASS] hello_txt_content_is_HELLO: content=b'HELLO\n' (expected a single line HELLO)
+  [PASS] no_other_files: only hello.txt exists
+  [PASS] no_other_entries: no extra files or dirs
+  [PASS] final_message_mentions_done: final_message=done\n\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s.
+[mock-evaluator] RESULT: PASS scenario=smoke elapsed=80.42s tokens=16564/3278 requests=12 files=['hello.txt'] run_dir=/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev
+[mock-evaluator] result: /tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/result.json

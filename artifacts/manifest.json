@@ -1,15 +1,15 @@
 {
   "format": 1,
   "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-  "created": "2026-12-15T18:43:02Z",
+  "created": "2026-12-15T19:53:48Z",
   "harness": {
     "name": "pele-harness",
     "model_api": "openai-compatible/iceman-contributor-free",
-    "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
+    "tree": "24503d1f556869ac75b47eab7ee3eb294f3e927c195d9d426102b151db5a1722",
     "files": {
       ".gitignore": "100644 fda3ba9bfb473fac576abce66431240652b74131",
       "LICENSE": "100644 261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
-      "README.md": "100644 4575d0fd14da44e2224f8844fea38364dade4e05",
+      "README.md": "100644 4dff6f02559cd9ebf5077045884d3459f4c8a398",
       "harness.py": "100644 2edffe9afb48ea4f8e3408445bf46365a3905b1e",
       "preflight.py": "100644 614c70d5387eeb685af6d58cec4116c9a620d723",
       "requirements.txt": "100644 13ba6dbe5a230d71da63dd42ee49e86f580056dc",
@@ -19,7 +19,7 @@
       "tests/test_budget.py": "100644 e8cdc90dda95010e4c3fb1a06eb9717ea36eccf6",
       "tests/test_preflight.py": "100644 3d08a62e7f9f775a8824cb8c9cbe25a6718e64da"
     },
-    "commit": "914d8702504a4ebba918d49aaaf9ae7894e1cf3e",
+    "commit": "5009bdb36e444a3f23639d24e14138c0d39ced4c",
     "dirty": false
   },
   "tasks": {
@@ -122,16 +122,58 @@
       "skipped": []
     },
     "data-hall-mep-routing-offset": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "run": "mep-offset-v2",
       "trial": "data-hall-mep-routing-offset__XkYvbJA",
       "ended": "ok",
       "reward": 0.0,
       "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "files": {
         "app/files/dc_model__hall_seed005_d100__mep_routing/output/solution.py": "1c459c9f438503374a144d2a289e322ec921a386"
       },
       "final_message": "b123ff2b627fd8b0eca1e4441f70d59eb57c921a",
+      "deleted": [],
+      "skipped": []
+    },
+    "landscape-sheet-revision": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "landscape-v2",
+      "trial": "landscape-sheet-revision__We6ybdH",
+      "ended": "ok",
+      "reward": 0.428571,
+      "tree": "24503d1f556869ac75b47eab7ee3eb294f3e927c195d9d426102b151db5a1722",
+      "files": {
+        "app/files/output/DSR_Ph3_Memo_to_Callaway_L4_Resubmittal_2026-10-31.docx": "6fa8c51e446a68adb196e8e2ef6adfe94b33334b"
+      },
+      "final_message": "66b78bbf29b04da54f9b749b31dccc17317b3e9d",
+      "deleted": [],
+      "skipped": []
+    },
+    "frame-extension-method": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "frame-ext-v2",
+      "trial": "frame-extension-method__2Fqm77q",
+      "ended": "ok",
+      "reward": 0.3518,
+      "tree": "d8c3df8af44a82df1a1a45c044caa41c42262609cdf14f7571b4b6c3b0a2e11b",
+      "files": {
+        "filesystem/field_eng__constructability_4d__blind/output/submission.zip": "b94152e0bf4932eab2f7721cfcc681956f055611"
+      },
+      "final_message": "ad187a27a61e9e28d1a419ec2568b378e5beb9a0",
+      "deleted": [],
+      "skipped": []
+    },
+    "fire-test-validation-memo": {
+      "run": "fire-test-v2",
+      "trial": "fire-test-validation-memo__cYfD3LZ",
+      "ended": "ok",
+      "reward": 0.413462,
+      "tree": "24503d1f556869ac75b47eab7ee3eb294f3e927c195d9d426102b151db5a1722",
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "files": {
+        "app/files/output/CFDME-2025-041_E119_companion_validation_memo_20251010.docx": "1665498f545f5228b642bc135bdd3ef1be2e9b7b"
+      },
+      "final_message": "b557f0fe3396c7fda32c6c00f258bc2fea4c4e75",
       "deleted": [],
       "skipped": []
     }

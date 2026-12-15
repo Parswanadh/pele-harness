@@ -1,0 +1,30 @@
+{
+ "exists": false,
+ "path": null,
+ "host_path": null,
+ "size": null,
+ "sha256": null,
+ "valid": false,
+ "error": null,
+ "bad_member": null,
+ "member_count": 0,
+ "file_count": 0,
+ "members": [],
+ "expected": [
+  "lateral_schedule.xlsx",
+  "diaphragm_plan.dxf",
+  "constraint_register.xlsx",
+  "calculations.pdf",
+  "design_basis.md"
+ ],
+ "present": [],
+ "missing": [
+  "lateral_schedule.xlsx",
+  "diaphragm_plan.dxf",
+  "constraint_register.xlsx",
+  "calculations.pdf",
+  "design_basis.md"
+ ],
+ "extra": [],
+ "root_level": []
+}

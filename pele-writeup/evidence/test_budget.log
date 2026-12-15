@@ -1,0 +1,46 @@
+test_effective_budget_is_capped_by_session_left (__main__.BudgetTests.test_effective_budget_is_capped_by_session_left) ... ok
+test_phase_thresholds_scale_with_budget (__main__.BudgetTests.test_phase_thresholds_scale_with_budget) ... ok
+test_second_repair_requires_90s (__main__.BudgetTests.test_second_repair_requires_90s) ... ok
+test_short_session_caps_budget_and_never_exceeds_it (__main__.BudgetTests.test_short_session_caps_budget_and_never_exceeds_it) ... ok
+test_smoke_and_mcp_budgets (__main__.BudgetTests.test_smoke_and_mcp_budgets) ... ok
+test_tiny_session_floor_is_30s_but_remaining_never_exceeds_session (__main__.BudgetTests.test_tiny_session_floor_is_30s_but_remaining_never_exceeds_session) ... ok
+test_untimed_session_uses_target (__main__.BudgetTests.test_untimed_session_uses_target) ... ok
+test_verifier_start_gating (__main__.BudgetTests.test_verifier_start_gating) ... ok
+test_wrap_floor_math (__main__.BudgetTests.test_wrap_floor_math) ... ok
+test_compose_final_appends_note_and_fits_limit (__main__.FinalMessageTests.test_compose_final_appends_note_and_fits_limit) ... ok
+test_compose_final_empty_summary_falls_back_to_plan_and_deliverables (__main__.FinalMessageTests.test_compose_final_empty_summary_falls_back_to_plan_and_deliverables) ... ok
+test_compose_final_never_exceeds_one_mib (__main__.FinalMessageTests.test_compose_final_never_exceeds_one_mib) ... ok
+test_summary_plus_verification_note (__main__.FinalMessageTests.test_summary_plus_verification_note) ... ok
+test_unresolved_gaps_and_unverified_after_repair (__main__.FinalMessageTests.test_unresolved_gaps_and_unverified_after_repair) ... ok
+test_build_manifest_falls_back_without_plan (__main__.ManifestTests.test_build_manifest_falls_back_without_plan) ... ok
+test_build_manifest_prefers_plan_over_fallback (__main__.ManifestTests.test_build_manifest_prefers_plan_over_fallback) ... ok
+test_instruction_fallback_paths (__main__.ManifestTests.test_instruction_fallback_paths) ... ok
+test_plan_deliverables_normalized (__main__.ManifestTests.test_plan_deliverables_normalized) ... ok
+test_agent_sets_mirror_flag (__main__.MirrorAndModuleTests.test_agent_sets_mirror_flag) ... ok
+test_harness_module_reexports_public_surface (__main__.MirrorAndModuleTests.test_harness_module_reexports_public_surface) ... ok
+test_mirror_auto_follows_model_api (__main__.MirrorAndModuleTests.test_mirror_auto_follows_model_api) ... ok
+test_mirror_force_on_and_off (__main__.MirrorAndModuleTests.test_mirror_force_on_and_off) ... ok
+test_agent_per_role_model_effort_and_tools (__main__.RoleAndModelTests.test_agent_per_role_model_effort_and_tools) ... ok
+test_agent_remaining_uses_effective_budget (__main__.RoleAndModelTests.test_agent_remaining_uses_effective_budget) ... ok
+test_compact_at_honors_compact_threshold (__main__.RoleAndModelTests.test_compact_at_honors_compact_threshold) ... ok
+test_retry_after_parsing (__main__.RoleAndModelTests.test_retry_after_parsing) ... ok
+test_verifier_override_honored_for_local_openai_compatible (__main__.RoleAndModelTests.test_verifier_override_honored_for_local_openai_compatible) ... ok
+test_verifier_override_ignored_for_google_cloud (__main__.RoleAndModelTests.test_verifier_override_ignored_for_google_cloud) ... ok
+test_empty_reply_is_no_gaps (__main__.VerifierParsingTests.test_empty_reply_is_no_gaps) ... ok
+test_json_gaps (__main__.VerifierParsingTests.test_json_gaps) ... ok
+test_json_pass (__main__.VerifierParsingTests.test_json_pass) ... ok
+test_json_pass_with_unverified_checks_is_pass (__main__.VerifierParsingTests.test_json_pass_with_unverified_checks_is_pass) ... ok
+test_json_unverified_checks_without_pass_verdict (__main__.VerifierParsingTests.test_json_unverified_checks_without_pass_verdict) ... ok
+test_merge_and_dedupe (__main__.VerifierParsingTests.test_merge_and_dedupe) ... ok
+test_negated_pass_is_a_gap (__main__.VerifierParsingTests.test_negated_pass_is_a_gap) ... ok
+test_numbered_gap_list (__main__.VerifierParsingTests.test_numbered_gap_list) ... ok
+test_pass_forms (__main__.VerifierParsingTests.test_pass_forms) ... ok
+test_pass_with_gap_list_is_gaps (__main__.VerifierParsingTests.test_pass_with_gap_list_is_gaps) ... ok
+test_repair_prompt_contains_gap_fields_and_instruction (__main__.VerifierParsingTests.test_repair_prompt_contains_gap_fields_and_instruction) ... ok
+test_unstructured_gap (__main__.VerifierParsingTests.test_unstructured_gap) ... ok
+test_verifier_prompt_sections (__main__.VerifierParsingTests.test_verifier_prompt_sections) ... ok
+
+----------------------------------------------------------------------
+Ran 41 tests in 0.008s
+
+OK

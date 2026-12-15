@@ -1,0 +1,14 @@
+[PASS] submission.yaml: pele-harness: openai-compatible/iceman-contributor-free, egress llm.example.org:443
+[PASS] files: 11 files
+[PASS] build: bundle 115 MiB, reused: files, install and builder unchanged since the last build (--rebuild to build anyway); image plebench-serve:58f89933269cfcc6
+[PASS] model: iceman-contributor-free (openai-compatible) answered in 2.2 s through the egress proxy
+[PASS] listen: websocket accepted 2 s after start
+[PASS] smoke: hello.txt written, done in 36 s with 10 request(s), 9248 in / 1465 out tokens; final message 'done\n\n[verification] preflight: 4 pass, 0 fail, 0 warn; roun'
+[PASS] mcp: mcp.txt written, done in 31 s with 13 request(s), 9375 in / 1098 out tokens; final message 'done\n\n[verification] preflight: 3 pass, 0 fail, 0 warn; roun'
+[PASS] cancel: done within 10 s of the cancel
+[WARN] artifacts: 8 of 29 dev tasks usable, 21 missing
+  - 21 of 29 dev tasks have no folder and count 0: fire-test-validation-memo, eor-review-corrections, foundation-strategy, landscape-sheet-revision, data-center-site-model and 16 more
+  - not committed (the server reads the commit you submit): 27 change(s) under artifacts/
+  - note: only documentation changed since the last run (README.md): the artifacts still come from the harness you submit
+
+the stages that ran pass, but model_api names a model of your own, which runs locally only: the competition accepts only google-cloud/<id> models (docs/models.md) (logs in /home/parshu/.cache/plebench/pele-harness)

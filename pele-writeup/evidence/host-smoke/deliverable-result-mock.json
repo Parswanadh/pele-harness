@@ -1,0 +1,439 @@
+{
+ "scenario": "deliverable",
+ "what": "create out/report.md + out/data.json",
+ "status": "PASS",
+ "pass": true,
+ "instruction": "Create the file `out/report.md` in the working directory with a heading `# Report` and a section `## Findings` containing the number 42. Also create `out/data.json` with {\"ok\": true}.",
+ "session": "mock-deliverable-c6217f41",
+ "started_at": "2026-12-15T19:52:11+0530",
+ "elapsed_sec": 24.51,
+ "task_elapsed_sec": 23.72,
+ "connect_sec": 0.755,
+ "timeout_sec": 420.0,
+ "cancel_after_sec": null,
+ "run_dir": "/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x",
+ "workdir": "/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/task",
+ "sandbox_mode": "bwrap",
+ "harness": {
+  "dir": "/home/parshu/projects/kaggle/pele-harness",
+  "serve_py": "/home/parshu/projects/kaggle/pele-harness/serve.py",
+  "serve_py_sha256_before": "c90356e4b4ea6dd90a13d3913f02cfaca4e5c520c6496811414bafa1db1a1d2b",
+  "serve_py_sha256_after": "c90356e4b4ea6dd90a13d3913f02cfaca4e5c520c6496811414bafa1db1a1d2b",
+  "serve_py_changed_during_run": false,
+  "git": {
+   "head": "2ff1259",
+   "dirty": true,
+   "changed": [
+    " M README.md",
+    " M serve.py",
+    " M submission.yaml",
+    "?? harness.py",
+    "?? preflight.py",
+    "?? tests/"
+   ]
+  },
+  "how": "uv:/home/parshu/projects/kaggle/pele-harness/requirements.txt",
+  "argv": [
+   "/home/parshu/.local/bin/uv",
+   "run",
+   "--no-project",
+   "--with-requirements",
+   "/home/parshu/projects/kaggle/pele-harness/requirements.txt",
+   "python",
+   "/home/parshu/projects/kaggle/pele-harness/serve.py"
+  ],
+  "cwd": "/home/parshu/projects/kaggle/pele-harness",
+  "env_overrides": {
+   "PORT": "38227",
+   "MODEL_API": "openai-compatible/ple-worker",
+   "MODEL_NAME": "ple-worker",
+   "MODEL_BASE_URL": "http://localhost:4010/v1",
+   "MODEL_API_KEY": "ple-local-dummy",
+   "TASK_BUDGET_SEC": "900",
+   "MAX_OUTPUT_TOKENS": "8000",
+   "COMPACT_AT_TOKENS": "150000",
+   "CONTEXT_WINDOW": "4194304",
+   "VERIFIER_MODEL": "iceman-contributor-free",
+   "PYTHONDONTWRITEBYTECODE": "1"
+  }
+ },
+ "server": {
+  "exit": {
+   "returncode": 143,
+   "exited_before_mock_terminated": false,
+   "terminated_by_mock": true,
+   "signal_sent": "SIGTERM",
+   "elapsed_sec": 24.51
+  },
+  "stderr_tail": "task: workdir /tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/task, model ple-worker, verifier iceman-contributor-free, 0 MCP server(s)\n[pele] start: model=ple-worker, verifier=iceman-contributor-free, workdir=/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/task, budget=390s (target=900s, session_left=420s), mcp_servers=0\n[pele] plan: none; deliverables=(none); instruction_paths=0; elapsed=9s left=380s\n[pele] preflight: 7 pass, 0 fail, 0 warn\n[pele] verifier round 1: start (model=iceman-contributor-free, until=58s, left=380s)\n[pele] verifier round 1: PASS\n[pele] done: Both files were created and verified in the working directory:\n\n- `out/report.md` \u2014 contains `# Report` with a `## Findings` section stating the number 42.\n- `out/data.json` \u2014 contains `{\"ok\": true}` (validated by parsing it with Python's `json` module).\n\nNo app actions were needed for this task.\n\n[verification] preflight: 7 pass, 0 fail, 0 warn; round 1: verifier PASS; time 23/389s.",
+  "stdout_tail": "listening on 38227"
+ },
+ "final_frame_type": "done",
+ "final_message": "Both files were created and verified in the working directory:\n\n- `out/report.md` \u2014 contains `# Report` with a `## Findings` section stating the number 42.\n- `out/data.json` \u2014 contains `{\"ok\": true}` (validated by parsing it with Python's `json` module).\n\nNo app actions were needed for this task.\n\n[verification] preflight: 7 pass, 0 fail, 0 warn; round 1: verifier PASS; time 23/389s.",
+ "final_frame": {
+  "type": "done",
+  "final_message": "Both files were created and verified in the working directory:\n\n- `out/report.md` \u2014 contains `# Report` with a `## Findings` section stating the number 42.\n- `out/data.json` \u2014 contains `{\"ok\": true}` (validated by parsing it with Python's `json` module).\n\nNo app actions were needed for this task.\n\n[verification] preflight: 7 pass, 0 fail, 0 warn; round 1: verifier PASS; time 23/389s."
+ },
+ "end_info": {
+  "frame_type": "done",
+  "final_message": "Both files were created and verified in the working directory:\n\n- `out/report.md` \u2014 contains `# Report` with a `## Findings` section stating the number 42.\n- `out/data.json` \u2014 contains `{\"ok\": true}` (validated by parsing it with Python's `json` module).\n\nNo app actions were needed for this task.\n\n[verification] preflight: 7 pass, 0 fail, 0 warn; round 1: verifier PASS; time 23/389s.",
+  "mono": 94201.904941255,
+  "t": 24.4717
+ },
+ "cancelled": {
+  "cancel_kind": null,
+  "cancel_sent_sec_after_task": null,
+  "done_after_cancel_sec": null,
+  "grace_sec": 10.0,
+  "grace_expired": false,
+  "timed_out_deadline": false,
+  "requests_after_cancel": 0,
+  "skipped_finished_before_cancel": false
+ },
+ "frames": {
+  "total": 42,
+  "harness_to_evaluator": {
+   "done": 1,
+   "exec": 6,
+   "log": 13,
+   "read_file": 2,
+   "usage": 7,
+   "write_file": 2
+  },
+  "evaluator_to_harness": {
+   "result": 10,
+   "task": 1
+  },
+  "log": "frames.jsonl"
+ },
+ "requests": [
+  {
+   "id": "1",
+   "type": "exec",
+   "t": 3.422,
+   "elapsed": 0.017,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=164 cmd=pwd && ls -la && find . -maxdepth 2 -type f | head -50"
+  },
+  {
+   "id": "2",
+   "type": "exec",
+   "t": 5.829,
+   "elapsed": 0.04,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=64 cmd=mkdir -p out && printf '# Report\\n\\n## Findings\\n\\nThe number 42.\\n' > out/report.md && printf '{\"ok\": true}\\n' > out/data.json && cat out/report.md && cat out/data.json && python3 -c \"import json;print(json.load(open('out/data.json')))\""
+  },
+  {
+   "id": "3",
+   "type": "exec",
+   "t": 8.187,
+   "elapsed": 0.015,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=165 cmd=ls -l out && head -20 out/report.md && cat out/data.json"
+  },
+  {
+   "id": "4",
+   "type": "write_file",
+   "t": 10.108,
+   "elapsed": 0.0,
+   "ok": true,
+   "detail": "/tmp/ple_preflight.py: write 38883 bytes -> 38883"
+  },
+  {
+   "id": "5",
+   "type": "write_file",
+   "t": 10.108,
+   "elapsed": 0.0,
+   "ok": true,
+   "detail": "/tmp/ple_manifest.json: write 156 bytes -> 156"
+  },
+  {
+   "id": "6",
+   "type": "exec",
+   "t": 10.109,
+   "elapsed": 0.058,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=1664 cmd=python3 /tmp/ple_preflight.py /tmp/ple_manifest.json"
+  },
+  {
+   "id": "7",
+   "type": "exec",
+   "t": 14.979,
+   "elapsed": 0.028,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=214 cmd=ls -la out/"
+  },
+  {
+   "id": "8",
+   "type": "read_file",
+   "t": 15.008,
+   "elapsed": 0.001,
+   "ok": true,
+   "detail": "/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/task/out/report.md: 38 bytes"
+  },
+  {
+   "id": "9",
+   "type": "read_file",
+   "t": 15.01,
+   "elapsed": 0.001,
+   "ok": true,
+   "detail": "/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/task/out/data.json: 13 bytes"
+  },
+  {
+   "id": "10",
+   "type": "exec",
+   "t": 21.632,
+   "elapsed": 0.06,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=336 cmd=python3 - <<'PY'\\nimport json, os\\n\\n# Check report.md\\nrp = 'out/report.md'\\nwith open(rp) as f:\\n    report = f.read()\\nprint('=== report.md ===')\\nprint(repr(report))\\nprint('has # Report heading:', '# Report' in report.splitlines() or r..."
+  }
+ ],
+ "tool_calls": {
+  "exec": 6,
+  "read_file": 2,
+  "write_file": 2,
+  "total": 10
+ },
+ "request_result_errors": [],
+ "http_requests": 0,
+ "usage": {
+  "calls": 7,
+  "input_tokens": 12588,
+  "output_tokens": 931,
+  "cache_read_tokens": 1536,
+  "by_model": {
+   "ple-worker": {
+    "calls": 4,
+    "input_tokens": 7426,
+    "output_tokens": 316,
+    "cache_read_tokens": 0
+   },
+   "iceman-contributor-free": {
+    "calls": 3,
+    "input_tokens": 5162,
+    "output_tokens": 615,
+    "cache_read_tokens": 1536
+   }
+  }
+ },
+ "logs": {
+  "count": 13,
+  "lines": [
+   "start: model=ple-worker, verifier=iceman-contributor-free, workdir=/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/task, budget=390s (target=900s, session_left=420s), mcp_servers=0",
+   "worker: bash {\"command\": \"pwd && ls -la && find . -maxdepth 2 -type f | head -50\"}",
+   "worker: bash {\"command\": \"mkdir -p out && printf '# Report\\\\n\\\\n## Findings\\\\n\\\\nThe number 42.\\\\n' > out/report.md && printf '{\\\"ok\\\": true}\\\\n' > out/data.json && cat out/report.md && cat out/data.json && python3 -c \\\"import json;print(json.load(open('out/data.json')))\\\"\"}",
+   "worker: bash {\"command\": \"ls -l out && head -20 out/report.md && cat out/data.json\"}",
+   "plan: none; deliverables=(none); instruction_paths=0; elapsed=9s left=380s",
+   "preflight: 7 pass, 0 fail, 0 warn",
+   "verifier round 1: start (model=iceman-contributor-free, until=58s, left=380s)",
+   "verifier: bash {\"command\": \"ls -la out/\"}",
+   "verifier: read_file {\"path\": \"out/report.md\"}",
+   "verifier: read_file {\"path\": \"out/data.json\"}",
+   "verifier: bash {\"command\": \"python3 - <<'PY'\\nimport json, os\\n\\n# Check report.md\\nrp = 'out/report.md'\\nwith open(rp) as f:\\n    report = f.read()\\nprint('=== report.md ===')\\nprint(repr(report))\\nprint('has # Report heading:', '# Report' in report.splitlines() or report.startswith('# Report'))\\nprint('has ## Findings:', '## Findings' in report)\\nprint('contains 42:', '42' in report)\\n# more precise checks\\nli",
+   "verifier round 1: PASS",
+   "done: Both files were created and verified in the working directory:\n\n- `out/report.md` \u2014 contains `# Report` with a `## Findings` section stating the number 42.\n- `out/data.json` \u2014 contains `{\"ok\": true}` (validated by parsing it with Python's `json` module).\n\nNo app actions were needed for this task.\n\n[verification] preflight: 7 pass, 0 fail, 0 warn; round 1: verifier PASS; time 23/389s."
+  ]
+ },
+ "violations": [],
+ "notes": [
+  "sandbox: bwrap probe ok"
+ ],
+ "files": {
+  "workdir": {
+   "root": "/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/task",
+   "entries": [
+    {
+     "path": "out",
+     "type": "dir"
+    },
+    {
+     "path": "out/data.json",
+     "type": "file",
+     "size": 13,
+     "sha256": "55f66c2c5aeb275ff5b1ae26b321d5c0b8ceda8c034b19c2643e046d024919f3"
+    },
+    {
+     "path": "out/report.md",
+     "type": "file",
+     "size": 38,
+     "sha256": "3d0566f34f280bf99fe65a0a0f84cf1ff4581137a2eecb81a597ca5efaa4cf84"
+    }
+   ],
+   "files": [
+    "out/data.json",
+    "out/report.md"
+   ],
+   "dirs": [
+    "out"
+   ],
+   "truncated": false
+  },
+  "mock_tmp": {
+   "root": "/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/tmp",
+   "entries": [
+    {
+     "path": "home",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke/deliverable-20261215-195210-R5jA6x",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke/deliverable-20261215-195210-R5jA6x/task",
+     "type": "dir"
+    },
+    {
+     "path": "ple_manifest.json",
+     "type": "file",
+     "size": 156,
+     "sha256": "76c389d0501bc423636afda72457632036826c3daf36f658d4762ccada2d6145"
+    },
+    {
+     "path": "ple_preflight.py",
+     "type": "file",
+     "size": 38883,
+     "sha256": "16b2b84ddaa23e773ef392de2e9514807031ccd3a0e68f0166e8d45a6ca8b0e2"
+    }
+   ],
+   "files": [
+    "ple_manifest.json",
+    "ple_preflight.py"
+   ],
+   "dirs": [
+    "home",
+    "pele-host-smoke",
+    "pele-host-smoke/deliverable-20261215-195210-R5jA6x",
+    "pele-host-smoke/deliverable-20261215-195210-R5jA6x/task"
+   ],
+   "truncated": false
+  },
+  "root": {
+   "root": "/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/root",
+   "entries": [],
+   "files": [],
+   "dirs": [],
+   "truncated": false
+  },
+  "server_logs": [
+   "/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/server.stdout.log",
+   "/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/server.stderr.log"
+  ]
+ },
+ "assertions": [
+  {
+   "name": "websocket_connected",
+   "ok": true,
+   "required": true,
+   "detail": "connected in 0.75s"
+  },
+  {
+   "name": "no_protocol_violations",
+   "ok": true,
+   "required": true,
+   "detail": "no malformed harness frames"
+  },
+  {
+   "name": "max_in_flight_at_most_8",
+   "ok": true,
+   "required": false,
+   "detail": "max concurrent requests observed: 1"
+  },
+  {
+   "name": "usage_reported",
+   "ok": true,
+   "required": false,
+   "detail": "7 usage frame(s)"
+  },
+  {
+   "name": "no_harness_traceback",
+   "ok": true,
+   "required": false,
+   "detail": "no traceback in server stderr"
+  },
+  {
+   "name": "done_frame_received",
+   "ok": true,
+   "required": true,
+   "detail": "done in 23.72s"
+  },
+  {
+   "name": "finished_before_timeout",
+   "ok": true,
+   "required": true,
+   "detail": "done arrived before the agent timeout"
+  },
+  {
+   "name": "final_message_nonempty",
+   "ok": true,
+   "required": true,
+   "detail": "Both files were created and verified in the working directory:\\n\\n- `out/report.md` \u2014 contains `# Report` with a `## Findings` section stating the number 42.\\n- `out/data.json` \u2014 contains `{\"ok\": true..."
+  },
+  {
+   "name": "report_md_exists",
+   "ok": true,
+   "required": true,
+   "detail": "/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/task/out/report.md is a regular file"
+  },
+  {
+   "name": "report_has_h1_Report",
+   "ok": true,
+   "required": true,
+   "detail": "found '# Report'"
+  },
+  {
+   "name": "report_has_h2_Findings",
+   "ok": true,
+   "required": true,
+   "detail": "found '## Findings'"
+  },
+  {
+   "name": "findings_section_contains_42",
+   "ok": true,
+   "required": true,
+   "detail": "found 42 in the Findings section"
+  },
+  {
+   "name": "data_json_exists",
+   "ok": true,
+   "required": true,
+   "detail": "/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/task/out/data.json is a regular file"
+  },
+  {
+   "name": "data_json_parses",
+   "ok": true,
+   "required": true,
+   "detail": "parsed {\"ok\": true}\\n"
+  },
+  {
+   "name": "data_json_equals_ok_true",
+   "ok": true,
+   "required": true,
+   "detail": "parsed={'ok': True}"
+  }
+ ],
+ "assertions_failed": [],
+ "assertions_advisory_failed": [],
+ "last_frames": [
+  "t=14.9787 H->E exec id=7 timeout=120 cmd=ls -la out/",
+  "t=15.0062 E->H result id=7 exec exit=0 timed_out=False truncated=False bytes=214 out=total 16\\ndrwxrwxr-x 2 parshu parshu 4096 Dec 15 19:52 .\\ndrwxrwxr-x 3 parshu parshu 4096 Dec 15 19:52 ..\\n-rw-rw-r-- 1 parshu parshu   13 Dec 15 19:52 data.jso...",
+  "t=15.0078 H->E log verifier: read_file {\"path\": \"out/report.md\"}",
+  "t=15.0082 H->E read_file id=8 path=/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/task/out/report.md",
+  "t=15.0087 E->H result id=8 read ok=True size=38 truncated=False",
+  "t=15.0097 H->E log verifier: read_file {\"path\": \"out/data.json\"}",
+  "t=15.0099 H->E read_file id=9 path=/tmp/pele-host-smoke/deliverable-20261215-195210-R5jA6x/task/out/data.json",
+  "t=15.0103 E->H result id=9 read ok=True size=13 truncated=False",
+  "t=21.6315 H->E usage model=iceman-contributor-free in=1671 out=360 cache=0",
+  "t=21.6317 H->E log verifier: bash {\"command\": \"python3 - <<'PY'\\nimport json, os\\n\\n# Check report.md\\nrp = 'out/report.md'\\nwith open(rp) as f:\\n    report = f.read()\\nprint('=== report.md ===')\\nprint(repr(report))\\np...",
+  "t=21.6319 H->E exec id=10 timeout=120 cmd=python3 - <<'PY'\\nimport json, os\\n\\n# Check report.md\\nrp = 'out/report.md'\\nwith open(rp) as f:\\n    report = f.read()\\nprint('=== report.md ===')\\nprint(repr(report))\\nprint('has # Report heading:'...",
+  "t=21.6919 E->H result id=10 exec exit=0 timed_out=False truncated=False bytes=336 out==== report.md ===\\n'# Report\\n\\n## Findings\\n\\nThe number 42.\\n'\\nhas # Report heading: True\\nhas ## Findings: True\\ncontains 42: True\\nlines: ['# Report', '', ...",
+  "t=24.4704 H->E usage model=iceman-contributor-free in=2071 out=44 cache=1536",
+  "t=24.4708 H->E log verifier round 1: PASS",
+  "t=24.4712 H->E log done: Both files were created and verified in the working directory:\\n\\n- `out/report.md` \u2014 contains `# Report` with a `## Findings` section stating the number 42.\\n- `out/data.json` \u2014 contains `{\"ok\"...",
+  "t=24.4716 H->E done final_message=Both files were created and verified in the working directory:\\n\\n- `out/report.md` \u2014 contains `# Report` with a `## Findings` section stating the number 42.\\n- `out/data.json` \u2014 contains `{\"ok\": true}` (validated by parsing it with Python'..."
+ ]
+}

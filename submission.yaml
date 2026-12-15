@@ -14,9 +14,13 @@
 
 # LOCAL DEV configuration only. The final submission switches model_api to the
 # chosen google-cloud/<id> model and removes model_base_url / local overrides.
+# Final submission: target google-cloud model for Stage 2. Dev artifacts/ were
+# generated on the documented local free model (openai-compatible /
+# iceman-contributor-free worker+verifier; ple-judge = subq-savant-1.4-free);
+# switching model_api before committing is permitted by the overview and is
+# documented in the writeup (kit reports a "harness changed" warning).
 name: pele-harness
-model_api: openai-compatible/iceman-contributor-free
-model_base_url: https://llm.example.org/v1
+model_api: google-cloud/claude-opus-5-5
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
@@ -24,7 +28,5 @@ serve: /opt/harness/venv/bin/python {src}/serve.py
 env:
   MAX_OUTPUT_TOKENS: "16000"
   COMPACT_AT_TOKENS: "80000"
-  CONTEXT_WINDOW: "262144"
   TASK_BUDGET_SEC: "3600"
-  VERIFIER_MODEL: "iceman-contributor-free"
   PYTHONDONTWRITEBYTECODE: "1"

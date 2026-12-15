@@ -1,0 +1,406 @@
+{
+ "scenario": "noop",
+ "what": "reply DONE, no files",
+ "status": "PASS",
+ "pass": true,
+ "instruction": "Reply with the word DONE and do not create any files.",
+ "session": "mock-noop-62d241e8",
+ "started_at": "2026-12-15T19:48:09+0530",
+ "elapsed_sec": 116.19,
+ "task_elapsed_sec": 114.84,
+ "connect_sec": 1.258,
+ "timeout_sec": 180.0,
+ "cancel_after_sec": null,
+ "run_dir": "/tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL",
+ "workdir": "/tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task",
+ "sandbox_mode": "bwrap",
+ "harness": {
+  "dir": "/home/parshu/projects/kaggle/pele-harness",
+  "serve_py": "/home/parshu/projects/kaggle/pele-harness/serve.py",
+  "serve_py_sha256_before": "c90356e4b4ea6dd90a13d3913f02cfaca4e5c520c6496811414bafa1db1a1d2b",
+  "serve_py_sha256_after": "c90356e4b4ea6dd90a13d3913f02cfaca4e5c520c6496811414bafa1db1a1d2b",
+  "serve_py_changed_during_run": false,
+  "git": {
+   "head": "2ff1259",
+   "dirty": true,
+   "changed": [
+    " M README.md",
+    " M serve.py",
+    " M submission.yaml",
+    "?? harness.py",
+    "?? preflight.py",
+    "?? tests/"
+   ]
+  },
+  "how": "uv:/home/parshu/projects/kaggle/pele-harness/requirements.txt",
+  "argv": [
+   "/home/parshu/.local/bin/uv",
+   "run",
+   "--no-project",
+   "--with-requirements",
+   "/home/parshu/projects/kaggle/pele-harness/requirements.txt",
+   "python",
+   "/home/parshu/projects/kaggle/pele-harness/serve.py"
+  ],
+  "cwd": "/home/parshu/projects/kaggle/pele-harness",
+  "env_overrides": {
+   "PORT": "34943",
+   "MODEL_API": "openai-compatible/ple-worker",
+   "MODEL_NAME": "ple-worker",
+   "MODEL_BASE_URL": "http://localhost:4010/v1",
+   "MODEL_API_KEY": "ple-local-dummy",
+   "TASK_BUDGET_SEC": "900",
+   "MAX_OUTPUT_TOKENS": "8000",
+   "COMPACT_AT_TOKENS": "150000",
+   "CONTEXT_WINDOW": "4194304",
+   "VERIFIER_MODEL": "iceman-contributor-free",
+   "PYTHONDONTWRITEBYTECODE": "1"
+  }
+ },
+ "server": {
+  "exit": {
+   "returncode": 143,
+   "exited_before_mock_terminated": false,
+   "terminated_by_mock": true,
+   "signal_sent": "SIGTERM",
+   "elapsed_sec": 116.18
+  },
+  "stderr_tail": "task: workdir /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task, model ple-worker, verifier iceman-contributor-free, 0 MCP server(s)\n[pele] start: model=ple-worker, verifier=iceman-contributor-free, workdir=/tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task, budget=150s (target=900s, session_left=180s), mcp_servers=0\n[pele] plan: none; deliverables=(none); instruction_paths=0; elapsed=3s left=146s\n[pele] preflight: 0 pass, 0 fail, 0 warn\n[pele] verifier round 1: start (model=iceman-contributor-free, until=22s, left=146s)\n[pele] verifier round 1: PASS\n[pele] done: DONE\n\n[verification] preflight: 0 pass, 0 fail, 0 warn; round 1: verifier PASS; time 114/149s.",
+  "stdout_tail": "listening on 34943"
+ },
+ "final_frame_type": "done",
+ "final_message": "DONE\n\n[verification] preflight: 0 pass, 0 fail, 0 warn; round 1: verifier PASS; time 114/149s.",
+ "final_frame": {
+  "type": "done",
+  "final_message": "DONE\n\n[verification] preflight: 0 pass, 0 fail, 0 warn; round 1: verifier PASS; time 114/149s."
+ },
+ "end_info": {
+  "frame_type": "done",
+  "final_message": "DONE\n\n[verification] preflight: 0 pass, 0 fail, 0 warn; round 1: verifier PASS; time 114/149s.",
+  "mono": 94052.142315083,
+  "t": 116.1014
+ },
+ "cancelled": {
+  "cancel_kind": null,
+  "cancel_sent_sec_after_task": null,
+  "done_after_cancel_sec": null,
+  "grace_sec": 10.0,
+  "grace_expired": false,
+  "timed_out_deadline": false,
+  "requests_after_cancel": 0,
+  "skipped_finished_before_cancel": false
+ },
+ "frames": {
+  "total": 45,
+  "harness_to_evaluator": {
+   "done": 1,
+   "exec": 9,
+   "log": 14,
+   "usage": 7,
+   "write_file": 2
+  },
+  "evaluator_to_harness": {
+   "result": 11,
+   "task": 1
+  },
+  "log": "frames.jsonl"
+ },
+ "requests": [
+  {
+   "id": "1",
+   "type": "write_file",
+   "t": 4.863,
+   "elapsed": 0.001,
+   "ok": true,
+   "detail": "/tmp/ple_preflight.py: write 38883 bytes -> 38883"
+  },
+  {
+   "id": "2",
+   "type": "write_file",
+   "t": 4.864,
+   "elapsed": 0.0,
+   "ok": true,
+   "detail": "/tmp/ple_manifest.json: write 149 bytes -> 149"
+  },
+  {
+   "id": "3",
+   "type": "exec",
+   "t": 4.865,
+   "elapsed": 0.09,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=47 cmd=python3 /tmp/ple_preflight.py /tmp/ple_manifest.json"
+  },
+  {
+   "id": "4",
+   "type": "exec",
+   "t": 9.897,
+   "elapsed": 0.024,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=103 cmd=ls -la /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task"
+  },
+  {
+   "id": "5",
+   "type": "exec",
+   "t": 9.923,
+   "elapsed": 0.023,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=0 cmd=find /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL -not -type d"
+  },
+  {
+   "id": "6",
+   "type": "exec",
+   "t": 16.406,
+   "elapsed": 0.026,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=45 cmd=find /tmp -not -type d -newer /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL 2>&1 | head -20"
+  },
+  {
+   "id": "7",
+   "type": "exec",
+   "t": 16.433,
+   "elapsed": 0.022,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=154 cmd=ls -la /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/"
+  },
+  {
+   "id": "8",
+   "type": "exec",
+   "t": 28.4,
+   "elapsed": 0.05,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=0 cmd=find /var/tmp /home /opt 2>/dev/null -type f -newer /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task | head -20"
+  },
+  {
+   "id": "9",
+   "type": "exec",
+   "t": 28.452,
+   "elapsed": 0.024,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=137 cmd=ls -la /tmp/ple_preflight.py /tmp/ple_manifest.json 2>&1 | head -10"
+  },
+  {
+   "id": "10",
+   "type": "exec",
+   "t": 38.115,
+   "elapsed": 19.041,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=45 cmd=find / -not -path '*/proc/*' -not -path '*/sys/*' -not -path '*/dev/*' -type f -newer /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task 2>/dev/null | head -30"
+  },
+  {
+   "id": "11",
+   "type": "exec",
+   "t": 90.875,
+   "elapsed": 10.924,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=112 cmd=ls -la /root/ /home/ 2>&1 | head -20; echo \"===\"; find / -name '.bash_history' -o -name '.zsh_history' -o -name '.*history' 2>/dev/null | head -20"
+  }
+ ],
+ "tool_calls": {
+  "exec": 9,
+  "write_file": 2,
+  "total": 11
+ },
+ "request_result_errors": [],
+ "http_requests": 0,
+ "usage": {
+  "calls": 7,
+  "input_tokens": 8907,
+  "output_tokens": 4563,
+  "cache_read_tokens": 4608,
+  "by_model": {
+   "ple-worker": {
+    "calls": 1,
+    "input_tokens": 1520,
+    "output_tokens": 141,
+    "cache_read_tokens": 0
+   },
+   "iceman-contributor-free": {
+    "calls": 6,
+    "input_tokens": 7387,
+    "output_tokens": 4422,
+    "cache_read_tokens": 4608
+   }
+  }
+ },
+ "logs": {
+  "count": 14,
+  "lines": [
+   "start: model=ple-worker, verifier=iceman-contributor-free, workdir=/tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task, budget=150s (target=900s, session_left=180s), mcp_servers=0",
+   "plan: none; deliverables=(none); instruction_paths=0; elapsed=3s left=146s",
+   "preflight: 0 pass, 0 fail, 0 warn",
+   "verifier round 1: start (model=iceman-contributor-free, until=22s, left=146s)",
+   "verifier: bash {\"command\": \"ls -la /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task\"}",
+   "verifier: bash {\"command\": \"find /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL -not -type d\"}",
+   "verifier: bash {\"command\": \"find /tmp -not -type d -newer /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL 2>&1 | head -20\"}",
+   "verifier: bash {\"command\": \"ls -la /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/\"}",
+   "verifier: bash {\"command\": \"find /var/tmp /home /opt 2>/dev/null -type f -newer /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task | head -20\"}",
+   "verifier: bash {\"command\": \"ls -la /tmp/ple_preflight.py /tmp/ple_manifest.json 2>&1 | head -10\"}",
+   "verifier: bash {\"command\": \"find / -not -path '*/proc/*' -not -path '*/sys/*' -not -path '*/dev/*' -type f -newer /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task 2>/dev/null | head -30\"}",
+   "verifier: bash {\"command\": \"ls -la /root/ /home/ 2>&1 | head -20; echo \\\"===\\\"; find / -name '.bash_history' -o -name '.zsh_history' -o -name '.*history' 2>/dev/null | head -20\"}",
+   "verifier round 1: PASS",
+   "done: DONE\n\n[verification] preflight: 0 pass, 0 fail, 0 warn; round 1: verifier PASS; time 114/149s."
+  ]
+ },
+ "violations": [],
+ "notes": [
+  "sandbox: bwrap probe ok"
+ ],
+ "files": {
+  "workdir": {
+   "root": "/tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task",
+   "entries": [],
+   "files": [],
+   "dirs": [],
+   "truncated": false
+  },
+  "mock_tmp": {
+   "root": "/tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/tmp",
+   "entries": [
+    {
+     "path": "home",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke/noop-20261215-194809-S5q4ZL",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke/noop-20261215-194809-S5q4ZL/task",
+     "type": "dir"
+    },
+    {
+     "path": "ple_manifest.json",
+     "type": "file",
+     "size": 149,
+     "sha256": "5076658e8e3d5c31e27b8e0584a031ad3e4fdc63172706414f2ec052b2f036c7"
+    },
+    {
+     "path": "ple_preflight.py",
+     "type": "file",
+     "size": 38883,
+     "sha256": "16b2b84ddaa23e773ef392de2e9514807031ccd3a0e68f0166e8d45a6ca8b0e2"
+    }
+   ],
+   "files": [
+    "ple_manifest.json",
+    "ple_preflight.py"
+   ],
+   "dirs": [
+    "home",
+    "pele-host-smoke",
+    "pele-host-smoke/noop-20261215-194809-S5q4ZL",
+    "pele-host-smoke/noop-20261215-194809-S5q4ZL/task"
+   ],
+   "truncated": false
+  },
+  "root": {
+   "root": "/tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/root",
+   "entries": [],
+   "files": [],
+   "dirs": [],
+   "truncated": false
+  },
+  "server_logs": [
+   "/tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/server.stdout.log",
+   "/tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/server.stderr.log"
+  ]
+ },
+ "assertions": [
+  {
+   "name": "websocket_connected",
+   "ok": true,
+   "required": true,
+   "detail": "connected in 1.26s"
+  },
+  {
+   "name": "no_protocol_violations",
+   "ok": true,
+   "required": true,
+   "detail": "no malformed harness frames"
+  },
+  {
+   "name": "max_in_flight_at_most_8",
+   "ok": true,
+   "required": false,
+   "detail": "max concurrent requests observed: 1"
+  },
+  {
+   "name": "usage_reported",
+   "ok": true,
+   "required": false,
+   "detail": "7 usage frame(s)"
+  },
+  {
+   "name": "no_harness_traceback",
+   "ok": true,
+   "required": false,
+   "detail": "no traceback in server stderr"
+  },
+  {
+   "name": "done_frame_received",
+   "ok": true,
+   "required": true,
+   "detail": "done in 114.84s"
+  },
+  {
+   "name": "finished_before_timeout",
+   "ok": true,
+   "required": true,
+   "detail": "done arrived before the agent timeout"
+  },
+  {
+   "name": "final_message_nonempty",
+   "ok": true,
+   "required": true,
+   "detail": "DONE\\n\\n[verification] preflight: 0 pass, 0 fail, 0 warn; round 1: verifier PASS; time 114/149s."
+  },
+  {
+   "name": "no_files_created",
+   "ok": true,
+   "required": true,
+   "detail": "no files in workdir"
+  },
+  {
+   "name": "no_entries_created",
+   "ok": true,
+   "required": false,
+   "detail": "workdir is empty"
+  },
+  {
+   "name": "final_message_mentions_DONE",
+   "ok": true,
+   "required": true,
+   "detail": "final_message=DONE\\n\\n[verification] preflight: 0 pass, 0 fail, 0 warn; round 1: verifier PASS; time 114/149s."
+  },
+  {
+   "name": "quick_finish",
+   "ok": true,
+   "required": false,
+   "detail": "finished in 114.8s (target <= 120s)"
+  }
+ ],
+ "assertions_failed": [],
+ "assertions_advisory_failed": [],
+ "last_frames": [
+  "t=28.4503 E->H result id=8 exec exit=0 timed_out=False truncated=False bytes=0 out=",
+  "t=28.4515 H->E log verifier: bash {\"command\": \"ls -la /tmp/ple_preflight.py /tmp/ple_manifest.json 2>&1 | head -10\"}",
+  "t=28.4516 H->E exec id=9 timeout=92 cmd=ls -la /tmp/ple_preflight.py /tmp/ple_manifest.json 2>&1 | head -10",
+  "t=28.4756 E->H result id=9 exec exit=0 timed_out=False truncated=False bytes=137 out=-rw-rw-r-- 1 parshu parshu   149 Dec 15 19:48 /tmp/ple_manifest.json\\n-rw-rw-r-- 1 parshu parshu 38883 Dec 15 19:48 /tmp/ple_preflight.py\\n",
+  "t=38.1145 H->E usage model=iceman-contributor-free in=1389 out=503 cache=1024",
+  "t=38.1147 H->E log verifier: bash {\"command\": \"find / -not -path '*/proc/*' -not -path '*/sys/*' -not -path '*/dev/*' -type f -newer /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task 2>/dev/null | head -30\"}",
+  "t=38.1148 H->E exec id=10 timeout=83 cmd=find / -not -path '*/proc/*' -not -path '*/sys/*' -not -path '*/dev/*' -type f -newer /tmp/pele-host-smoke/noop-20261215-194809-S5q4ZL/task 2>/dev/null | head -30",
+  "t=57.1507 E->H result id=10 exec exit=0 timed_out=False truncated=False bytes=45 out=/tmp/ple_preflight.py\\n/tmp/ple_manifest.json\\n",
+  "t=90.8726 H->E usage model=iceman-contributor-free in=1543 out=1884 cache=1024",
+  "t=90.874 H->E log verifier: bash {\"command\": \"ls -la /root/ /home/ 2>&1 | head -20; echo \\\"===\\\"; find / -name '.bash_history' -o -name '.zsh_history' -o -name '.*history' 2>/dev/null | head -20\"}",
+  "t=90.8742 H->E exec id=11 timeout=30 cmd=ls -la /root/ /home/ 2>&1 | head -20; echo \"===\"; find / -name '.bash_history' -o -name '.zsh_history' -o -name '.*history' 2>/dev/null | head -20",
+  "t=101.7958 E->H result id=11 exec exit=0 timed_out=False truncated=False bytes=112 out=ls: cannot access '/root/': No such file or directory\\nls: cannot access '/home/': No such file or directory\\n===\\n",
+  "t=116.095 H->E usage model=iceman-contributor-free in=1703 out=757 cache=1536",
+  "t=116.0972 H->E log verifier round 1: PASS",
+  "t=116.1001 H->E log done: DONE\\n\\n[verification] preflight: 0 pass, 0 fail, 0 warn; round 1: verifier PASS; time 114/149s.",
+  "t=116.1013 H->E done final_message=DONE\\n\\n[verification] preflight: 0 pass, 0 fail, 0 warn; round 1: verifier PASS; time 114/149s."
+ ]
+}

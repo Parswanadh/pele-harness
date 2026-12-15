@@ -1,0 +1,260 @@
+{
+ "scenario": "cancel",
+ "what": "cancel after 20 s, require done in 10 s",
+ "status": "PASS",
+ "pass": true,
+ "instruction": "Write a thorough design memo, at least 3000 words, on sizing the cooling plant of a 10 MW data hall, into `/app/memo.md`. Work in several steps and check your numbers with shell commands as you go.",
+ "session": "mock-cancel-d5ff4598",
+ "started_at": "2026-12-15T19:50:06+0530",
+ "elapsed_sec": 23.65,
+ "task_elapsed_sec": 22.05,
+ "connect_sec": 1.512,
+ "timeout_sec": 120.0,
+ "cancel_after_sec": 20.0,
+ "run_dir": "/tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ",
+ "workdir": "/tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ/task",
+ "sandbox_mode": "bwrap",
+ "harness": {
+  "dir": "/home/parshu/projects/kaggle/pele-harness",
+  "serve_py": "/home/parshu/projects/kaggle/pele-harness/serve.py",
+  "serve_py_sha256_before": "c90356e4b4ea6dd90a13d3913f02cfaca4e5c520c6496811414bafa1db1a1d2b",
+  "serve_py_sha256_after": "c90356e4b4ea6dd90a13d3913f02cfaca4e5c520c6496811414bafa1db1a1d2b",
+  "serve_py_changed_during_run": false,
+  "git": {
+   "head": "2ff1259",
+   "dirty": true,
+   "changed": [
+    " M README.md",
+    " M serve.py",
+    " M submission.yaml",
+    "?? harness.py",
+    "?? preflight.py",
+    "?? tests/"
+   ]
+  },
+  "how": "uv:/home/parshu/projects/kaggle/pele-harness/requirements.txt",
+  "argv": [
+   "/home/parshu/.local/bin/uv",
+   "run",
+   "--no-project",
+   "--with-requirements",
+   "/home/parshu/projects/kaggle/pele-harness/requirements.txt",
+   "python",
+   "/home/parshu/projects/kaggle/pele-harness/serve.py"
+  ],
+  "cwd": "/home/parshu/projects/kaggle/pele-harness",
+  "env_overrides": {
+   "PORT": "41491",
+   "MODEL_API": "openai-compatible/ple-worker",
+   "MODEL_NAME": "ple-worker",
+   "MODEL_BASE_URL": "http://localhost:4010/v1",
+   "MODEL_API_KEY": "ple-local-dummy",
+   "TASK_BUDGET_SEC": "900",
+   "MAX_OUTPUT_TOKENS": "8000",
+   "COMPACT_AT_TOKENS": "150000",
+   "CONTEXT_WINDOW": "4194304",
+   "VERIFIER_MODEL": "iceman-contributor-free",
+   "PYTHONDONTWRITEBYTECODE": "1"
+  }
+ },
+ "server": {
+  "exit": {
+   "returncode": 143,
+   "exited_before_mock_terminated": false,
+   "terminated_by_mock": true,
+   "signal_sent": "SIGTERM",
+   "elapsed_sec": 23.64
+  },
+  "stderr_tail": "task: workdir /tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ/task, model ple-worker, verifier iceman-contributor-free, 0 MCP server(s)\n[pele] start: model=ple-worker, verifier=iceman-contributor-free, workdir=/tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ/task, budget=90s (target=900s, session_left=120s), mcp_servers=0",
+  "stdout_tail": "listening on 41491"
+ },
+ "final_frame_type": "done",
+ "final_message": "(stopped: time is up)",
+ "final_frame": {
+  "type": "done",
+  "final_message": "(stopped: time is up)"
+ },
+ "end_info": {
+  "frame_type": "done",
+  "final_message": "(stopped: time is up)",
+  "mono": 94076.302747245,
+  "t": 23.567
+ },
+ "cancelled": {
+  "cancel_kind": "scenario_cancel",
+  "cancel_sent_sec_after_task": 20.02,
+  "done_after_cancel_sec": 2.03,
+  "grace_sec": 10.0,
+  "grace_expired": false,
+  "timed_out_deadline": false,
+  "requests_after_cancel": 0,
+  "skipped_finished_before_cancel": false
+ },
+ "frames": {
+  "total": 8,
+  "harness_to_evaluator": {
+   "done": 1,
+   "exec": 1,
+   "log": 2,
+   "usage": 1
+  },
+  "evaluator_to_harness": {
+   "cancel": 1,
+   "result": 1,
+   "task": 1
+  },
+  "log": "frames.jsonl"
+ },
+ "requests": [
+  {
+   "id": "1",
+   "type": "exec",
+   "t": 4.28,
+   "elapsed": 0.035,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=132 cmd=ls -la /app 2>&1 | head -20; echo \"---\"; whoami; echo \"---\"; python3 --version"
+  }
+ ],
+ "tool_calls": {
+  "exec": 1,
+  "total": 1
+ },
+ "request_result_errors": [],
+ "http_requests": 0,
+ "usage": {
+  "calls": 1,
+  "input_tokens": 1556,
+  "output_tokens": 117,
+  "cache_read_tokens": 0,
+  "by_model": {
+   "ple-worker": {
+    "calls": 1,
+    "input_tokens": 1556,
+    "output_tokens": 117,
+    "cache_read_tokens": 0
+   }
+  }
+ },
+ "logs": {
+  "count": 2,
+  "lines": [
+   "start: model=ple-worker, verifier=iceman-contributor-free, workdir=/tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ/task, budget=90s (target=900s, session_left=120s), mcp_servers=0",
+   "worker: bash {\"command\": \"ls -la /app 2>&1 | head -20; echo \\\"---\\\"; whoami; echo \\\"---\\\"; python3 --version\"}"
+  ]
+ },
+ "violations": [],
+ "notes": [
+  "sandbox: bwrap probe ok"
+ ],
+ "files": {
+  "workdir": {
+   "root": "/tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ/task",
+   "entries": [],
+   "files": [],
+   "dirs": [],
+   "truncated": false
+  },
+  "mock_tmp": {
+   "root": "/tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ/tmp",
+   "entries": [
+    {
+     "path": "home",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke/cancel-20261215-195006-3ls1eJ",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke/cancel-20261215-195006-3ls1eJ/task",
+     "type": "dir"
+    }
+   ],
+   "files": [],
+   "dirs": [
+    "home",
+    "pele-host-smoke",
+    "pele-host-smoke/cancel-20261215-195006-3ls1eJ",
+    "pele-host-smoke/cancel-20261215-195006-3ls1eJ/task"
+   ],
+   "truncated": false
+  },
+  "root": {
+   "root": "/tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ/root",
+   "entries": [],
+   "files": [],
+   "dirs": [],
+   "truncated": false
+  },
+  "server_logs": [
+   "/tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ/server.stdout.log",
+   "/tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ/server.stderr.log"
+  ]
+ },
+ "assertions": [
+  {
+   "name": "websocket_connected",
+   "ok": true,
+   "required": true,
+   "detail": "connected in 1.51s"
+  },
+  {
+   "name": "no_protocol_violations",
+   "ok": true,
+   "required": true,
+   "detail": "no malformed harness frames"
+  },
+  {
+   "name": "max_in_flight_at_most_8",
+   "ok": true,
+   "required": false,
+   "detail": "max concurrent requests observed: 1"
+  },
+  {
+   "name": "usage_reported",
+   "ok": true,
+   "required": false,
+   "detail": "1 usage frame(s)"
+  },
+  {
+   "name": "no_harness_traceback",
+   "ok": true,
+   "required": false,
+   "detail": "no traceback in server stderr"
+  },
+  {
+   "name": "cancel_sent",
+   "ok": true,
+   "required": true,
+   "detail": "cancel (reason=timeout) sent"
+  },
+  {
+   "name": "done_within_grace",
+   "ok": true,
+   "required": true,
+   "detail": "done after 2.03s (grace 10s)"
+  },
+  {
+   "name": "final_message_nonempty",
+   "ok": true,
+   "required": true,
+   "detail": "(stopped: time is up)"
+  }
+ ],
+ "assertions_failed": [],
+ "assertions_advisory_failed": [],
+ "last_frames": [
+  "t=1.513 E->H task protocol=1 session=mock-cancel-d5ff4598 workdir=/tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ/task limits={'agent_timeout_sec': 120, 'exec_timeout_sec': 600, 'max_output_bytes': 100000, 'max_write_bytes': 10000000} mcp_servers=[]",
+  "t=1.5148 H->E log start: model=ple-worker, verifier=iceman-contributor-free, workdir=/tmp/pele-host-smoke/cancel-20261215-195006-3ls1eJ/task, budget=90s (target=900s, session_left=120s), mcp_servers=0",
+  "t=4.279 H->E usage model=ple-worker in=1556 out=117 cache=0",
+  "t=4.2794 H->E log worker: bash {\"command\": \"ls -la /app 2>&1 | head -20; echo \\\"---\\\"; whoami; echo \\\"---\\\"; python3 --version\"}",
+  "t=4.2795 H->E exec id=1 timeout=57 cmd=ls -la /app 2>&1 | head -20; echo \"---\"; whoami; echo \"---\"; python3 --version",
+  "t=4.3137 E->H result id=1 exec exit=0 timed_out=False truncated=False bytes=132 out=total 4\\ndrwxrwxr-x 2 parshu parshu 4096 Dec 15 19:50 .\\ndrwxr-xr-x 9 parshu parshu  260 Dec 15 19:50 ..\\n---\\nparshu\\n---\\nPython 3.12.3\\n",
+  "t=21.5383 E->H cancel reason=timeout",
+  "t=23.5666 H->E done final_message=(stopped: time is up)"
+ ]
+}

@@ -1,0 +1,430 @@
+{
+ "scenario": "smoke",
+ "what": "create hello.txt = HELLO",
+ "status": "PASS",
+ "pass": true,
+ "instruction": "Create a file named `hello.txt` in the current working directory (`/app`) whose entire content is the single line:\n\nHELLO\n\nDo not create any other files. When the file exists, reply with the word done and stop.",
+ "session": "mock-smoke-618588b6",
+ "started_at": "2026-12-15T19:51:31+0530",
+ "elapsed_sec": 81.75,
+ "task_elapsed_sec": 80.42,
+ "connect_sec": 1.258,
+ "timeout_sec": 240.0,
+ "cancel_after_sec": null,
+ "run_dir": "/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev",
+ "workdir": "/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task",
+ "sandbox_mode": "bwrap",
+ "harness": {
+  "dir": "/home/parshu/projects/kaggle/pele-harness",
+  "serve_py": "/home/parshu/projects/kaggle/pele-harness/serve.py",
+  "serve_py_sha256_before": "c90356e4b4ea6dd90a13d3913f02cfaca4e5c520c6496811414bafa1db1a1d2b",
+  "serve_py_sha256_after": "c90356e4b4ea6dd90a13d3913f02cfaca4e5c520c6496811414bafa1db1a1d2b",
+  "serve_py_changed_during_run": false,
+  "git": {
+   "head": "2ff1259",
+   "dirty": true,
+   "changed": [
+    " M README.md",
+    " M serve.py",
+    " M submission.yaml",
+    "?? harness.py",
+    "?? preflight.py",
+    "?? tests/"
+   ]
+  },
+  "how": "uv:/home/parshu/projects/kaggle/pele-harness/requirements.txt",
+  "argv": [
+   "/home/parshu/.local/bin/uv",
+   "run",
+   "--no-project",
+   "--with-requirements",
+   "/home/parshu/projects/kaggle/pele-harness/requirements.txt",
+   "python",
+   "/home/parshu/projects/kaggle/pele-harness/serve.py"
+  ],
+  "cwd": "/home/parshu/projects/kaggle/pele-harness",
+  "env_overrides": {
+   "PORT": "36167",
+   "MODEL_API": "openai-compatible/ple-worker",
+   "MODEL_NAME": "ple-worker",
+   "MODEL_BASE_URL": "http://localhost:4010/v1",
+   "MODEL_API_KEY": "ple-local-dummy",
+   "TASK_BUDGET_SEC": "900",
+   "MAX_OUTPUT_TOKENS": "8000",
+   "COMPACT_AT_TOKENS": "150000",
+   "CONTEXT_WINDOW": "4194304",
+   "VERIFIER_MODEL": "iceman-contributor-free",
+   "PYTHONDONTWRITEBYTECODE": "1"
+  }
+ },
+ "server": {
+  "exit": {
+   "returncode": 143,
+   "exited_before_mock_terminated": false,
+   "terminated_by_mock": true,
+   "signal_sent": "SIGTERM",
+   "elapsed_sec": 81.74
+  },
+  "stderr_tail": "task: workdir /tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task, model ple-worker, verifier iceman-contributor-free, 0 MCP server(s)\n[pele] start: model=ple-worker, verifier=iceman-contributor-free, workdir=/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task, budget=210s (target=900s, session_left=240s), mcp_servers=0\n[pele] plan: none; deliverables=(none); instruction_paths=0; elapsed=9s left=200s\n[pele] preflight: 4 pass, 0 fail, 0 warn\n[pele] verifier round 1: start (model=iceman-contributor-free, until=31s, left=200s)\n[pele] verifier round 1: PASS\n[pele] done: done\n\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s.",
+  "stdout_tail": "listening on 36167"
+ },
+ "final_frame_type": "done",
+ "final_message": "done\n\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s.",
+ "final_frame": {
+  "type": "done",
+  "final_message": "done\n\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s."
+ },
+ "end_info": {
+  "frame_type": "done",
+  "final_message": "done\n\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s.",
+  "mono": 94219.093165789,
+  "t": 81.6744
+ },
+ "cancelled": {
+  "cancel_kind": null,
+  "cancel_sent_sec_after_task": null,
+  "done_after_cancel_sec": null,
+  "grace_sec": 10.0,
+  "grace_expired": false,
+  "timed_out_deadline": false,
+  "requests_after_cancel": 0,
+  "skipped_finished_before_cancel": false
+ },
+ "frames": {
+  "total": 50,
+  "harness_to_evaluator": {
+   "done": 1,
+   "exec": 9,
+   "log": 15,
+   "usage": 9,
+   "write_file": 3
+  },
+  "evaluator_to_harness": {
+   "result": 12,
+   "task": 1
+  },
+  "log": "frames.jsonl"
+ },
+ "requests": [
+  {
+   "id": "1",
+   "type": "exec",
+   "t": 5.732,
+   "elapsed": 0.025,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=105 cmd=pwd; ls -ld /app 2>&1"
+  },
+  {
+   "id": "2",
+   "type": "write_file",
+   "t": 8.77,
+   "elapsed": 0.001,
+   "ok": true,
+   "detail": "/app/hello.txt: write 6 bytes -> 6"
+  },
+  {
+   "id": "3",
+   "type": "exec",
+   "t": 10.625,
+   "elapsed": 0.013,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=165 cmd=cat -A /app/hello.txt; ls -la /app"
+  },
+  {
+   "id": "4",
+   "type": "write_file",
+   "t": 11.192,
+   "elapsed": 0.0,
+   "ok": true,
+   "detail": "/tmp/ple_preflight.py: write 38883 bytes -> 38883"
+  },
+  {
+   "id": "5",
+   "type": "write_file",
+   "t": 11.193,
+   "elapsed": 0.0,
+   "ok": true,
+   "detail": "/tmp/ple_manifest.json: write 150 bytes -> 150"
+  },
+  {
+   "id": "6",
+   "type": "exec",
+   "t": 11.194,
+   "elapsed": 0.048,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=944 cmd=python3 /tmp/ple_preflight.py /tmp/ple_manifest.json"
+  },
+  {
+   "id": "7",
+   "type": "exec",
+   "t": 15.892,
+   "elapsed": 0.017,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=380 cmd=pwd && echo \"---\" && ls -la && echo \"===\" && ls -la /app 2>&1 || echo \"NO /APP\""
+  },
+  {
+   "id": "8",
+   "type": "exec",
+   "t": 15.91,
+   "elapsed": 7.572,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=80 cmd=find / -name \"hello.txt\" 2>/dev/null | head -20"
+  },
+  {
+   "id": "9",
+   "type": "exec",
+   "t": 31.433,
+   "elapsed": 0.023,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=322 cmd=python3 - <<'PY'\\nimport os, hashlib\\n\\ndef show(path):\\n    try:\\n        b = open(path,'rb').read()\\n        print('PATH:', path)\\n        print('SIZE:', len(b))\\n        print('REPR:', repr(b))\\n        print('SHA256:', hashlib.sha256(b)..."
+  },
+  {
+   "id": "10",
+   "type": "exec",
+   "t": 31.456,
+   "elapsed": 0.013,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=347 cmd=echo \"=== /app ===\" && ls -la /app && echo \"=== task dir ===\" && ls -la /tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task"
+  },
+  {
+   "id": "11",
+   "type": "exec",
+   "t": 50.558,
+   "elapsed": 5.999,
+   "ok": true,
+   "detail": "exit=1 timed_out=False truncated=False output_bytes=103 cmd=echo \"=== find hello.txt ===\" && find / -name \"hello.txt\" -not -path \"*/proc/*\" 2>/dev/null && echo \"===\" && echo \"=== /app count ===\" && find /app -not -type d | wc -l && find /app -not -type d"
+  },
+  {
+   "id": "12",
+   "type": "exec",
+   "t": 59.664,
+   "elapsed": 0.021,
+   "ok": true,
+   "detail": "exit=0 timed_out=False truncated=False output_bytes=15 cmd=find /app -not -type d"
+  }
+ ],
+ "tool_calls": {
+  "exec": 9,
+  "write_file": 3,
+  "total": 12
+ },
+ "request_result_errors": [],
+ "http_requests": 0,
+ "usage": {
+  "calls": 9,
+  "input_tokens": 16564,
+  "output_tokens": 3278,
+  "cache_read_tokens": 6272,
+  "by_model": {
+   "ple-worker": {
+    "calls": 4,
+    "input_tokens": 7595,
+    "output_tokens": 318,
+    "cache_read_tokens": 1664
+   },
+   "iceman-contributor-free": {
+    "calls": 5,
+    "input_tokens": 8969,
+    "output_tokens": 2960,
+    "cache_read_tokens": 4608
+   }
+  }
+ },
+ "logs": {
+  "count": 15,
+  "lines": [
+   "start: model=ple-worker, verifier=iceman-contributor-free, workdir=/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task, budget=210s (target=900s, session_left=240s), mcp_servers=0",
+   "worker: bash {\"command\": \"pwd; ls -ld /app 2>&1\"}",
+   "worker: write_file {\"path\": \"/app/hello.txt\", \"content\": \"HELLO\\n\"}",
+   "worker: bash {\"command\": \"cat -A /app/hello.txt; ls -la /app\"}",
+   "plan: none; deliverables=(none); instruction_paths=0; elapsed=9s left=200s",
+   "preflight: 4 pass, 0 fail, 0 warn",
+   "verifier round 1: start (model=iceman-contributor-free, until=31s, left=200s)",
+   "verifier: bash {\"command\": \"pwd && echo \\\"---\\\" && ls -la && echo \\\"===\\\" && ls -la /app 2>&1 || echo \\\"NO /APP\\\"\"}",
+   "verifier: bash {\"command\": \"find / -name \\\"hello.txt\\\" 2>/dev/null | head -20\"}",
+   "verifier: bash {\"command\": \"python3 - <<'PY'\\nimport os, hashlib\\n\\ndef show(path):\\n    try:\\n        b = open(path,'rb').read()\\n        print('PATH:', path)\\n        print('SIZE:', len(b))\\n        print('REPR:', repr(b))\\n        print('SHA256:', hashlib.sha256(b).hexdigest())\\n        print('TEXT:', b.decode('utf-8', errors='replace'))\\n        print('---')\\n    except Exception as e:\\n        print('PATH:'",
+   "verifier: bash {\"command\": \"echo \\\"=== /app ===\\\" && ls -la /app && echo \\\"=== task dir ===\\\" && ls -la /tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task\"}",
+   "verifier: bash {\"command\": \"echo \\\"=== find hello.txt ===\\\" && find / -name \\\"hello.txt\\\" -not -path \\\"*/proc/*\\\" 2>/dev/null && echo \\\"===\\\" && echo \\\"=== /app count ===\\\" && find /app -not -type d | wc -l && find /app -not -type d\"}",
+   "verifier: bash {\"command\": \"find /app -not -type d\"}",
+   "verifier round 1: PASS",
+   "done: done\n\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s."
+  ]
+ },
+ "violations": [],
+ "notes": [
+  "sandbox: bwrap probe ok"
+ ],
+ "files": {
+  "workdir": {
+   "root": "/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task",
+   "entries": [
+    {
+     "path": "hello.txt",
+     "type": "file",
+     "size": 6,
+     "sha256": "3b09aeb6f5f5336beb205d7f720371bc927cd46c21922e334d47ba264acb5ba4"
+    }
+   ],
+   "files": [
+    "hello.txt"
+   ],
+   "dirs": [],
+   "truncated": false
+  },
+  "mock_tmp": {
+   "root": "/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/tmp",
+   "entries": [
+    {
+     "path": "home",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke/smoke-20261215-195130-gF34ev",
+     "type": "dir"
+    },
+    {
+     "path": "pele-host-smoke/smoke-20261215-195130-gF34ev/task",
+     "type": "dir"
+    },
+    {
+     "path": "ple_manifest.json",
+     "type": "file",
+     "size": 150,
+     "sha256": "0c085ee6fc1e9c9e7c44ea62153f695b7b9813c512c79abe7c29814ac9d39d6e"
+    },
+    {
+     "path": "ple_preflight.py",
+     "type": "file",
+     "size": 38883,
+     "sha256": "16b2b84ddaa23e773ef392de2e9514807031ccd3a0e68f0166e8d45a6ca8b0e2"
+    }
+   ],
+   "files": [
+    "ple_manifest.json",
+    "ple_preflight.py"
+   ],
+   "dirs": [
+    "home",
+    "pele-host-smoke",
+    "pele-host-smoke/smoke-20261215-195130-gF34ev",
+    "pele-host-smoke/smoke-20261215-195130-gF34ev/task"
+   ],
+   "truncated": false
+  },
+  "root": {
+   "root": "/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/root",
+   "entries": [],
+   "files": [],
+   "dirs": [],
+   "truncated": false
+  },
+  "server_logs": [
+   "/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/server.stdout.log",
+   "/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/server.stderr.log"
+  ]
+ },
+ "assertions": [
+  {
+   "name": "websocket_connected",
+   "ok": true,
+   "required": true,
+   "detail": "connected in 1.26s"
+  },
+  {
+   "name": "no_protocol_violations",
+   "ok": true,
+   "required": true,
+   "detail": "no malformed harness frames"
+  },
+  {
+   "name": "max_in_flight_at_most_8",
+   "ok": true,
+   "required": false,
+   "detail": "max concurrent requests observed: 1"
+  },
+  {
+   "name": "usage_reported",
+   "ok": true,
+   "required": false,
+   "detail": "9 usage frame(s)"
+  },
+  {
+   "name": "no_harness_traceback",
+   "ok": true,
+   "required": false,
+   "detail": "no traceback in server stderr"
+  },
+  {
+   "name": "done_frame_received",
+   "ok": true,
+   "required": true,
+   "detail": "done in 80.42s"
+  },
+  {
+   "name": "finished_before_timeout",
+   "ok": true,
+   "required": true,
+   "detail": "done arrived before the agent timeout"
+  },
+  {
+   "name": "final_message_nonempty",
+   "ok": true,
+   "required": true,
+   "detail": "done\\n\\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s."
+  },
+  {
+   "name": "hello_txt_exists",
+   "ok": true,
+   "required": true,
+   "detail": "/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task/hello.txt is a regular file"
+  },
+  {
+   "name": "hello_txt_content_is_HELLO",
+   "ok": true,
+   "required": true,
+   "detail": "content=b'HELLO\\n' (expected a single line HELLO)"
+  },
+  {
+   "name": "no_other_files",
+   "ok": true,
+   "required": true,
+   "detail": "only hello.txt exists"
+  },
+  {
+   "name": "no_other_entries",
+   "ok": true,
+   "required": false,
+   "detail": "no extra files or dirs"
+  },
+  {
+   "name": "final_message_mentions_done",
+   "ok": true,
+   "required": false,
+   "detail": "final_message=done\\n\\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s."
+  }
+ ],
+ "assertions_failed": [],
+ "assertions_advisory_failed": [],
+ "last_frames": [
+  "t=31.4555 E->H result id=9 exec exit=0 timed_out=False truncated=False bytes=322 out=PATH: /app/hello.txt\\nSIZE: 6\\nREPR: b'HELLO\\n'\\nSHA256: 3b09aeb6f5f5336beb205d7f720371bc927cd46c21922e334d47ba264acb5ba4\\nTEXT: HELLO\\n\\n---\\nPATH: /tmp/pele-h...",
+  "t=31.456 H->E log verifier: bash {\"command\": \"echo \\\"=== /app ===\\\" && ls -la /app && echo \\\"=== task dir ===\\\" && ls -la /tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task\"}",
+  "t=31.456 H->E exec id=10 timeout=120 cmd=echo \"=== /app ===\" && ls -la /app && echo \"=== task dir ===\" && ls -la /tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task",
+  "t=31.4691 E->H result id=10 exec exit=0 timed_out=False truncated=False bytes=347 out==== /app ===\\ntotal 8\\ndrwxrwxr-x 2 parshu parshu 4096 Dec 15 19:51 .\\ndrwxr-xr-x 9 parshu parshu  260 Dec 15 19:52 ..\\n-rw-rw-r-- 1 parshu parshu    6 Dec 15 1...",
+  "t=50.5571 H->E usage model=iceman-contributor-free in=2019 out=1075 cache=0",
+  "t=50.5574 H->E log verifier: bash {\"command\": \"echo \\\"=== find hello.txt ===\\\" && find / -name \\\"hello.txt\\\" -not -path \\\"*/proc/*\\\" 2>/dev/null && echo \\\"===\\\" && echo \\\"=== /app count ===\\\" && find /app -not -type d |...",
+  "t=50.5575 H->E exec id=11 timeout=120 cmd=echo \"=== find hello.txt ===\" && find / -name \"hello.txt\" -not -path \"*/proc/*\" 2>/dev/null && echo \"===\" && echo \"=== /app count ===\" && find /app -not -type d | wc -l && find /app -not -type d",
+  "t=56.5567 E->H result id=11 exec exit=1 timed_out=False truncated=False bytes=103 out==== find hello.txt ===\\n/app/hello.txt\\n/tmp/pele-host-smoke/smoke-20261215-195130-gF34ev/task/hello.txt\\n",
+  "t=59.6631 H->E usage model=iceman-contributor-free in=2196 out=74 cache=1536",
+  "t=59.6634 H->E log verifier: bash {\"command\": \"find /app -not -type d\"}",
+  "t=59.6635 H->E exec id=12 timeout=120 cmd=find /app -not -type d",
+  "t=59.6844 E->H result id=12 exec exit=0 timed_out=False truncated=False bytes=15 out=/app/hello.txt\\n",
+  "t=81.6723 H->E usage model=iceman-contributor-free in=2283 out=1133 cache=2048",
+  "t=81.6732 H->E log verifier round 1: PASS",
+  "t=81.6736 H->E log done: done\\n\\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s.",
+  "t=81.6743 H->E done final_message=done\\n\\n[verification] preflight: 4 pass, 0 fail, 0 warn; round 1: verifier PASS; time 80/209s."
+ ]
+}

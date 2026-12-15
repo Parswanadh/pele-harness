@@ -532,47 +532,70 @@ smoke/MCP/cancel stages in Docker.
 
 ## Evidence and dev runs
 
-Raw evidence lives in `pele-writeup/` at the repository root: `writeup.md` (the
-2,000-word report), `figures/` (architecture, score-vs-cost, failure
-breakdown), `evidence/failures.csv` (triaged failure incidents), `evidence/
-runs/` (per-run results and meta wrapped for scripts), `evidence/host-runs/`
-(host-side bwrap runs), `evidence/host-grade/` (independent host re-grades) and
-`evidence/runs_index.json`.
+Raw evidence lives in `pele-writeup/` at the repository root: `figures/`
+(architecture, score-vs-cost, failure breakdown, cover), `evidence/
+failures.csv` (triaged failure incidents), `evidence/runs/` (per-run results
+and meta wrapped for the figure scripts), `evidence/host-runs/` and
+`evidence/host-grade/` (host-side bwrap runs and independent re-grades),
+`evidence/runs_index.json`, `notes/` (verification records). The Kaggle
+writeup text itself is submitted on Kaggle; `pele-writeup/writeup.md` is the
+source copy and is deliberately not committed so the commit SHA in its header
+can name the commit that contains everything else (harness, `submission.yaml`,
+`artifacts/`, evidence and figures).
 
-**Official Docker dev runs** (`eval/run.py`, local proxy, `iceman-contributor-
-free` worker/verifier, `ple-judge` = subq-savant-1.4-free judge; final harness
+**Official Docker dev runs** (`eval/run.py`, local proxy; worker/verifier
+`iceman-contributor-free`, judge `ple-judge` = `subq-savant-1.4-free`; harness
 `914d870`). v1 = 2,400 s, old shares; v2 = 3,600 s, shares 0.40/0.30/0.12/0.05.
+All 17 non-world tasks were attempted in v2; 12 runs are valid (8 scored, 4
+zero), 5 were lost to the free tier's HTTP 429 rate limit (retry-after
+16,492 s) after 8-9 concurrent workers and are excluded from claims.
 
 | Task | v1 (2,400 s) | v2 (3,600 s) | v2 artifact |
 |---|---|---|---|
 | roof-deck-design | 0.000 | **0.174** | submission.zip (repair r1 wrote it) |
 | cooling-water-flush-plan | — | **0.164** | submission.zip (worker wrote; repair improved) |
 | seismic-diaphragm-shear | **0.229** | **0.165** | submission.zip (worker wrote 5 files; repair zipped) |
-| data-hall-mep-routing | 0.000 | 0.000 | solution.py (grader `ERR_CLASH`: 89 / 348 clashes) |
 | division-26-specifications | — | **0.126** | submission.zip |
 | mv-conveyance-study | — | **0.114** | submission.zip |
+| landscape-sheet-revision | — | **0.429** | submission.zip |
+| fire-test-validation-memo | — | **0.413** | submission.zip (docx memo) |
+| frame-extension-method | — | **0.352** | submission.zip |
+| data-hall-mep-routing | 0.000 | 0.000 | solution.py (`ERR_CLASH`: 89 / 348 clashes) |
 | data-hall-device-takeoff | — | 0.000 | submission.zip (zero/placeholder quantities) |
 | heat-rejection-life-cycle-cost | — | 0.000 | none (repair never wrote the archive) |
 | data-hall-mep-routing-offset | — | 0.000 | solution.py (IFC unit-inconsistent, `ERR_VALIDATE`) |
+| wind-diaphragm-shear | 0.000 | excluded (429) | none |
+| eor-review-corrections | — | excluded (429) | none |
+| lv-cable-sizing | — | excluded (429) | none |
+| foundation-strategy | — | excluded (429; first attempt died on Docker network-pool exhaustion) | none |
+| data-center-site-model | — | excluded (429) | none |
 
-Mean over the nine v2 tasks: 0.083 (single trial each). Host re-grades of the
-roof, cooling and seismic v2 artifacts reproduce the Docker rewards
-(byte-identical for roof and cooling; identical score fields for seismic).
+Mean over the twelve valid 3,600 s runs: 0.161 (single trial each). Host
+re-grades of the roof, cooling and seismic v2 artifacts reproduce the Docker
+rewards (byte-identical for roof and cooling; identical score fields for
+seismic). `landscape`, `fire-test` and `frame-ext` were scored before/around
+the 429 wave; their verifier rounds are noted in `evidence/failures.csv`.
+
+**Cross-model.** `subq-savant-1.4-free` with `MIRROR_TOOL_RESULTS=auto` and an
+iceman verifier: `roof-deck-design` 2,400 s -> 0.100 at 1.30 M tokens (iceman:
+0.195 at 2.44 M); `wind-diaphragm-shear` 900 s -> 0.000 (0 files), 2,400 s ->
+0.000 at 2.05 M (no archive). `muse-ember-1.1-free` only passed a probe.
 
 **Host-side runs** (`tools/run_host_task.sh` + `tools/host_grade.py`, bwrap):
-`wind-diaphragm-shear` 240 s → 0.000, 1,500 s → 0.000, 2,400 s official →
-0.000, subq 900 s → 0.000; `roof-deck-design` clean 2,400 s ablation ladder
-A0/A1/A2/A3/A4 = 0.000/0.000/0.000/0.000/**0.195** (A4 worker wrote the
-archive; verifier 6 gaps → repair r1 → 7 gaps; single trial each). One
-revision-confounded v1 ladder at 1,800 s is kept in `pele-writeup/evidence/`
-for audit and is not used as ablation evidence.
+`wind-diaphragm-shear` 240 s / 1,500 s -> 0.000; `roof-deck-design` clean
+2,400 s ablation ladder A0/A1/A2/A3/A4 = 0.000/0.000/0.000/0.000/**0.195** (A4
+worker wrote the archive; verifier 6 gaps -> repair r1 -> 7 gaps; single trial
+each); v1 1,800 s ladder (revision-confounded, kept for audit only) A0 0.000,
+A1 0.179, A2 0.000, A3 0.000, A4 0.193.
 
 **Coverage limits.** 12 world/MCP tasks (multi-GB images) are unmeasured and
-marked "not run" in Figure 3. Artifacts are from the documented local free
-model (`openai-compatible/iceman-contributor-free`; judge `ple-judge` =
-subq-savant-1.4-free). The final commit switches `model_api` to
+marked "not run" in Figure 3; 5 non-world runs were rate-limited; heat produced
+no artifact. `artifacts/` has 11 of 29 task folders (11 usable). Artifacts came
+from the documented local free model (`openai-compatible/iceman-contributor-free`
+worker/verifier; judge `ple-judge` = `subq-savant-1.4-free`; one artifact,
+landscape, from the same harness). The final commit switches `model_api` to
 `google-cloud/claude-opus-5-5` and removes local-only overrides, as the
-overview permits; that changes the harness digest and the kit reports it as a
+overview permits; that changes the harness digest and `kit` reports it as a
 warning. Sponsor-model access was blocked (no GCP billing; free-tier quota 0),
 so no target-model dev runs were possible. Host-vs-Docker reward equality is
 shown for three tasks (roof, cooling, seismic), not all.

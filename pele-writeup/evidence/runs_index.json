@@ -1,0 +1,426 @@
+{
+ "models": {
+  "openai-compatible/ple-worker": "subq-savant-1.4-free",
+  "openai-compatible/ple-long": "subq-savant-1.4-free",
+  "openai-compatible/ple-judge": "subq-savant-1.4-free",
+  "openai-compatible/subq-savant-1.4-free": "subq-savant-1.4-free",
+  "openai-compatible/iceman-contributor-free": "iceman-contributor-free",
+  "openai-compatible/muse-ember-1.1-free": "muse-ember-1.1-free"
+ },
+ "runs": {
+  "wind-a4-2400": {
+   "label": "wind 2400s v1",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 2400.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "roof-a4-2400": {
+   "label": "roof 2400s v1",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 2400.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "seismic-a4-2400": {
+   "label": "seismic 2400s v1",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 2400.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "mep-routing-a4-2400": {
+   "label": "mep 2400s v1",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 2400.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "host-roof-A0": {
+   "label": "A0 2400s",
+   "config": "A0_baseline",
+   "family": "baseline",
+   "model": "iceman-contributor-free",
+   "model_calls": 43,
+   "tool_calls": 50,
+   "budget": {
+    "task_budget_sec": 2400.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-roof-A1": {
+   "label": "A1 2400s",
+   "config": "A1_ablation",
+   "family": "ablation",
+   "model": "iceman-contributor-free",
+   "model_calls": 51,
+   "tool_calls": 57,
+   "budget": {
+    "task_budget_sec": 2400.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-roof-A2": {
+   "label": "A2 2400s",
+   "config": "A2_ablation",
+   "family": "ablation",
+   "model": "iceman-contributor-free",
+   "model_calls": 51,
+   "tool_calls": 67,
+   "budget": {
+    "task_budget_sec": 2400.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-roof-A3": {
+   "label": "A3 2400s",
+   "config": "A3_ablation",
+   "family": "ablation",
+   "model": "iceman-contributor-free",
+   "model_calls": 41,
+   "tool_calls": 63,
+   "budget": {
+    "task_budget_sec": 2400.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-roof-A4": {
+   "label": "A4 2400s",
+   "config": "A4_full",
+   "family": "full",
+   "model": "iceman-contributor-free",
+   "model_calls": 67,
+   "tool_calls": 101,
+   "budget": {
+    "task_budget_sec": 2400.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-wind-1500": {
+   "label": "wind 1500s",
+   "config": "B2_budget1500",
+   "family": "budget",
+   "model": "iceman-contributor-free",
+   "model_calls": 49,
+   "tool_calls": 66,
+   "budget": {
+    "task_budget_sec": 1500.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-wind-240": {
+   "label": "wind 240s",
+   "config": "B1_budget240",
+   "family": "budget",
+   "model": "iceman-contributor-free",
+   "model_calls": 11,
+   "tool_calls": 25,
+   "budget": {
+    "task_budget_sec": 240.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-wind-subq-900": {
+   "label": "subq 900s",
+   "config": "X_subq_900",
+   "family": "cross",
+   "model": "subq-savant-1.4-free",
+   "model_calls": 17,
+   "tool_calls": 23,
+   "budget": {
+    "task_budget_sec": 900.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-roof-v2-1800": {
+   "label": "roof v2 1800s",
+   "config": "A4_full_v2_b1800",
+   "family": "budget",
+   "model": "iceman-contributor-free",
+   "model_calls": 48,
+   "tool_calls": 82,
+   "budget": {
+    "task_budget_sec": 1800.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-wind-v2-1800": {
+   "label": "wind v2 1800s",
+   "config": "A4_full_v2_b1800",
+   "family": "budget",
+   "model": "iceman-contributor-free",
+   "model_calls": 36,
+   "tool_calls": 56,
+   "budget": {
+    "task_budget_sec": 1800.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-roof-v1-A0": {
+   "label": "v1 A0 1800s",
+   "config": "A0_baseline_v1",
+   "family": "baseline",
+   "model": "iceman-contributor-free",
+   "model_calls": 32,
+   "tool_calls": 47,
+   "budget": {
+    "task_budget_sec": 1800.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-roof-v1-A1": {
+   "label": "v1 A1 1800s",
+   "config": "A1_ablation_v1",
+   "family": "ablation",
+   "model": "iceman-contributor-free",
+   "model_calls": 32,
+   "tool_calls": 40,
+   "budget": {
+    "task_budget_sec": 1800.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-roof-v1-A2": {
+   "label": "v1 A2 1800s",
+   "config": "A2_ablation_v1",
+   "family": "ablation",
+   "model": "iceman-contributor-free",
+   "model_calls": 30,
+   "tool_calls": 45,
+   "budget": {
+    "task_budget_sec": 1800.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-roof-v1-A3": {
+   "label": "v1 A3 1800s",
+   "config": "A3_ablation_v1",
+   "family": "ablation",
+   "model": "iceman-contributor-free",
+   "model_calls": 36,
+   "tool_calls": 49,
+   "budget": {
+    "task_budget_sec": 1800.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-roof-v1-A4": {
+   "label": "v1 A4 1800s",
+   "config": "A4_full_v1",
+   "family": "full",
+   "model": "iceman-contributor-free",
+   "model_calls": 61,
+   "tool_calls": 82,
+   "budget": {
+    "task_budget_sec": 1800.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "roof-v2": {
+   "label": "roof 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "cooling-v2": {
+   "label": "cooling 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "seismic-v2": {
+   "label": "seismic 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "mep-routing-v2": {
+   "label": "mep 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "division-v2": {
+   "label": "division 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "takeoff-v2": {
+   "label": "takeoff 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "heat-v2": {
+   "label": "heat 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "mv-v2": {
+   "label": "mv 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "mep-offset-v2": {
+   "label": "mep-offset 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "frame-ext-v2": {
+   "label": "frame-ext 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "landscape-v2": {
+   "label": "landscape 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "fire-test-v2": {
+   "label": "fire-test 3600s v2",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "host-roof-subq-2400": {
+   "label": "subq roof 2400s",
+   "config": "X_subq_2400",
+   "family": "cross",
+   "model": "subq-savant-1.4-free",
+   "model_calls": 27,
+   "tool_calls": 36,
+   "budget": {
+    "task_budget_sec": 2400.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "host-wind-subq-2400": {
+   "label": "subq wind 2400s",
+   "config": "X_subq_2400",
+   "family": "cross",
+   "model": "subq-savant-1.4-free",
+   "model_calls": 44,
+   "tool_calls": 53,
+   "budget": {
+    "task_budget_sec": 2400.0
+   },
+   "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  }
+ },
+ "pricing": {},
+ "updated_at": "2026-12-16T01:30:31+05:30"
+}
