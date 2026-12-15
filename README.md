@@ -50,7 +50,7 @@ fallback) and logs the traceback to stderr.
 | `taskbridge.py` | Serve-protocol implementation (verbatim from the sample submissions; do not fork). |
 | `submission.yaml` | Model declaration, build command, serve command, and `env` (owned outside this harness implementation; see config below). |
 | `tests/test_preflight.py` | 76 stdlib-only tests: valid/corrupt zip, docx/xlsx/pptx, pdf, ifc, py, json, csv, md placeholders, symlinks, missing files, 90/95 MiB limits, directory freshness, instruction paths, nested archive-member folding (zip and office), workdir-scan fallback, manifest errors, non-mutation. Proves corrupt inputs fail. |
-| `tests/test_budget.py` | 80 tests: effective budget math, v2 phase shares/wrap floors/thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, ablation switch parsing/plan gating/disabled-state note wording, worker nudge gating/scheduling/prompt text, checkpoint-preflight evidence (composition, summary extraction, missing/all-pass/warn/disabled paths, verifier exclusion), archive-member flattening and instruction-path reconciliation, `record_plan` feedback notes, repair-prompt priority line, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe (incl. fixed/resolved recap filtering), final message composition, `harness.py` re-exports. |
+| `tests/test_budget.py` | 81 tests: effective budget math, v2 phase shares/wrap floors/thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, ablation switch parsing/plan gating/disabled-state note wording, worker nudge gating/scheduling/prompt text, checkpoint-preflight evidence (composition incl. warn-only/zero-pass, summary extraction, missing/all-pass/warn/disabled paths, verifier exclusion), archive-member flattening and instruction-path reconciliation, `record_plan` feedback notes, repair-prompt priority line, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe (incl. fixed/resolved recap filtering), final message composition, `harness.py` re-exports. |
 | `README.md` | This file. |
 
 Copied sample code keeps its Apache-2.0 header; the harness is Apache-2.0.
@@ -327,8 +327,9 @@ early and is reminded during long work phases:
     `P pass, F fail, W warn` and up to two hard failures
     (`check at path: clipped detail`) are folded into the message:
     * with failures — 45%: `… Deterministic preflight at this checkpoint: P pass, F fail, W warn — <first failures>. If any deliverable is missing, stop expanding analysis: write a complete valid-format version of every required deliverable at its exact path NOW (copy paths from the task statement), then continue improving. Do not wait until the end.`; final stretch: `… STOP analysis now and, in your next tool call(s), create or repair every missing deliverable at its exact path (copy the paths from the task statement) using the calculations you already have; verify the files exist and open, then improve if time remains.`
-    * all-pass (0 fails, at least one check) — `… Deterministic preflight at this checkpoint: P pass, 0 fail — deliverables exist; keep improving content.`
-    * 0 checks (nothing resolved to check yet) — `… 0 pass, 0 fail — no deliverables checked yet; write every required deliverable at its exact path if it is missing.`
+    * all-pass (0 fails **and at least one pass** — a deliverable check actually passed) — `… Deterministic preflight at this checkpoint: P pass, 0 fail — deliverables exist; keep improving content.`
+    * 0 passes (nothing resolved to check yet; 0 warn) — `… 0 pass, 0 fail — no deliverables checked yet; write every required deliverable at its exact path if it is missing. Do not wait until the end.`
+    * 0 passes with warnings (e.g. only missing reference/out-of-workdir instruction paths warned, so no deliverable check ran) — `… 0 pass, 0 fail, W warn — no deliverables verified yet; write every required deliverable at its exact path if it is missing. Do not wait until the end.` It never claims deliverables exist without a passing check.
     * Logs `worker: nudge preflight: P pass, F fail, W warn` for each
       checkpoint that ran it. If the checker is unavailable (crash, timeout,
       manifest/script warning result), the plain nudge is kept and
@@ -512,7 +513,7 @@ needed):
 ```bash
 python3 -m py_compile serve.py preflight.py harness.py tests/test_preflight.py tests/test_budget.py
 python3 tests/test_preflight.py     # 76 tests, ~10 s (includes 90/96 MiB fixtures)
-python3 tests/test_budget.py        # 80 tests, <1 s
+python3 tests/test_budget.py        # 81 tests, <1 s
 ```
 
 The preflight tests build fixtures in a temp directory and run the real

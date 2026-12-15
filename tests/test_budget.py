@@ -1182,6 +1182,27 @@ class CheckpointPreflightTests(unittest.TestCase):
         " exact path if it is missing.",
         msg_empty,
     )
+    # Warning-only summary (0 pass, 0 fail, W warn): e.g. only missing
+    # reference/out-of-workdir instruction paths warned and no deliverable
+    # check ran. It must NOT claim deliverables exist.
+    warn_only = {"available": True, "pass": 0, "fail": 0, "warn": 2,
+                 "failures": []}
+    msg_warn = serve.compose_nudge_message("final_stretch", 756.0, warn_only)
+    self.assertIn(
+        "Final stretch: about 13 minutes remain for your work."
+        " Deterministic preflight at this checkpoint: 0 pass, 0 fail, 2 warn"
+        " — no deliverables verified yet; write every required deliverable at"
+        " its exact path if it is missing. Do not wait until the end.",
+        msg_warn,
+    )
+    self.assertNotIn("deliverables exist", msg_warn)
+    self.assertNotIn("keep improving content", msg_warn)
+    one_warn = {"available": True, "pass": 0, "fail": 0, "warn": 1,
+                "failures": []}
+    self.assertIn(
+        "0 pass, 0 fail, 1 warn — no deliverables verified yet",
+        serve.compose_nudge_message("checkpoint", 1188.0, one_warn),
+    )
 
   def test_checkpoint_preflight_summary(self) -> None:
     result = {
@@ -1213,6 +1234,23 @@ class CheckpointPreflightTests(unittest.TestCase):
         summary["failures"][1],
         "exists at /a/out/plan.dxf: file does not exist",
     )
+    # Warning-only result (e.g. only missing reference-like instruction
+    # paths): available with 0 pass / 0 fail / W warn, no failures.
+    warn_result = {
+        "ok": True,
+        "checks": [{
+            "path": "/a/data/input.csv", "check": "instruction_path",
+            "status": "warn", "detail": "looks like an input path",
+        }],
+        "deliverables": [],
+    }
+    warn_summary = serve.checkpoint_preflight_summary(warn_result)
+    self.assertTrue(warn_summary["available"])
+    self.assertEqual(
+        (warn_summary["pass"], warn_summary["fail"], warn_summary["warn"]),
+        (0, 0, 1),
+    )
+    self.assertEqual(warn_summary["failures"], [])
     # preflight_warn() (checker crashed/timed out) -> unavailable, not counts.
     unavailable = serve.checkpoint_preflight_summary(
         serve.preflight_warn("preflight script produced no JSON (timed out)")
@@ -1335,6 +1373,35 @@ class CheckpointPreflightTests(unittest.TestCase):
     self.assertTrue(
         any("nudge final_stretch appended" in log for log in session.logs),
         session.logs,
+    )
+    self.assertEqual(session.exec_calls, 1)
+
+  def test_warn_only_nudge_does_not_claim_deliverables_exist(self) -> None:
+    task = tempfile.mkdtemp(prefix="ple-ckpt-task-")
+    self.addCleanup(shutil.rmtree, task, True)
+    # Only a missing reference-like input path is named; no deliverable path
+    # resolves and no plan is recorded, so preflight emits one instruction_path
+    # warning with 0 pass and 0 fail.
+    instruction = (
+        f"Read `{os.path.join(task, 'data', 'input.csv')}` and write the report."
+    )
+    agent, session = self._worker_agent(
+        task, instruction, remaining=3600 - 0.45 * 2160
+    )
+    self.assertTrue(asyncio.run(agent.check_worker_nudges(0)))
+    message = agent.messages[-1]["content"]
+    self.assertIn("Checkpoint: about 20 minutes of your work phase remain.",
+                  message)
+    self.assertIn(
+        "Deterministic preflight at this checkpoint: 0 pass, 0 fail, 1 warn"
+        " — no deliverables verified yet; write every required deliverable at"
+        " its exact path if it is missing. Do not wait until the end.",
+        message,
+    )
+    self.assertNotIn("deliverables exist", message)
+    self.assertNotIn("keep improving content", message)
+    self.assertIn(
+        "worker: nudge preflight: 0 pass, 0 fail, 1 warn", session.logs
     )
     self.assertEqual(session.exec_calls, 1)
 

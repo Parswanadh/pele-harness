@@ -221,6 +221,11 @@ NUDGE_PREFLIGHT_NO_CHECKS_TEXT = (
     " deliverables checked yet; write every required deliverable at its exact"
     " path if it is missing. Do not wait until the end."
 )
+NUDGE_PREFLIGHT_WARN_ONLY_TEXT = (
+    " Deterministic preflight at this checkpoint: 0 pass, 0 fail, {warns} warn"
+    " — no deliverables verified yet; write every required deliverable at its"
+    " exact path if it is missing. Do not wait until the end."
+)
 NUDGE_CHECKPOINT_ACTION = (
     " If any deliverable is missing, stop expanding analysis: write a complete"
     " valid-format version of every required deliverable at its exact path NOW"
@@ -300,7 +305,12 @@ def compose_nudge_message(
   Pure: the caller supplies the seconds of work left and, when the checkpoint
   preflight ran, the summary from `checkpoint_preflight_summary`. Without a
   usable summary (None, or `available: False`) the plain reminder is returned;
-  the preflight evidence is folded in only when available.
+  the preflight evidence is folded in only when available. Failures produce
+  the counts + first failures + NOW/STOP action; zero failures with at least
+  one pass says deliverables exist; zero passes (no checks, or only warning
+  rows from missing reference/out-of-workdir instruction paths) says no
+  deliverables were checked/verified and asks for the exact paths instead of
+  claiming deliverables exist.
 
   Args:
     kind: "checkpoint" (45%) or "final_stretch" (65%).
@@ -327,7 +337,13 @@ def compose_nudge_message(
   fails = int(preflight_summary.get("fail") or 0)
   warns = int(preflight_summary.get("warn") or 0)
   if fails == 0:
-    if passes == 0 and warns == 0:
+    # "deliverables exist" is only truthful when something actually passed a
+    # deliverable check. With no passes (nothing resolved to check, or only
+    # missing reference/out-of-workdir instruction-path warnings) the message
+    # says no deliverables were checked/verified and asks for the paths.
+    if passes == 0:
+      if warns:
+        return base + NUDGE_PREFLIGHT_WARN_ONLY_TEXT.format(warns=warns)
       return base + NUDGE_PREFLIGHT_NO_CHECKS_TEXT
     return base + NUDGE_PREFLIGHT_ALL_PASS_TEXT.format(passes=passes)
   failures = [
