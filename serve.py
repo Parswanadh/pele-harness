@@ -46,7 +46,7 @@ import sys
 import time
 import traceback
 import types
-from typing import Any
+from typing import Any, Mapping
 
 import openai
 import taskbridge
@@ -94,6 +94,54 @@ RETRY_WAITS = (5, 15, 30, 60, 120)
 # so every phase ends before the evaluator's own deadline. Phase thresholds
 # below are "seconds remaining" on the effective clock (see Budget).
 TASK_BUDGET_SEC = float(os.environ.get("TASK_BUDGET_SEC", "3600") or 3600)
+
+# --- Ablation switches ------------------------------------------------------
+# The harness defaults to the full pipeline. For the write-up's ablation table
+# each stage can be turned off with an env var (read at import, like
+# TASK_BUDGET_SEC): DISABLE_PLAN=1, DISABLE_PREFLIGHT=1, DISABLE_VERIFY=1,
+# DISABLE_REPAIR=1. Any truthy-looking value ("1", "true", "yes", "on") turns
+# that stage off; unset, "0" or "false" leaves it on. The active switches are
+# logged at task start as "ablation: plan=on preflight=on verify=on repair=on"
+# so evidence JSON (frames/logs) records the configuration.
+#   A0 = all four off (worker loop + budget only)
+#   A1 = plan only; A2 = plan+preflight; A3 = plan+preflight+verify;
+#   A4 = full pipeline (the default).
+ABLATION_SWITCHES = ("plan", "preflight", "verify", "repair")
+_ABLATION_TRUTHY = ("1", "true", "yes", "on")
+
+
+def parse_ablation(env: Mapping[str, str] | None = None) -> dict[str, bool]:
+  """Returns the four feature switches parsed from DISABLE_<STAGE> env vars.
+
+  Args:
+    env: Environment mapping; defaults to `os.environ`.
+
+  Returns:
+    `{"plan": bool, "preflight": bool, "verify": bool, "repair": bool}`; True
+    means the stage is enabled. `DISABLE_PLAN=1` (or `true`/`yes`/`on`)
+    disables plan, and so on. Any other value (including unset, `0`,
+    `false`) leaves the stage enabled.
+  """
+  source = os.environ if env is None else env
+  flags: dict[str, bool] = {}
+  for name in ABLATION_SWITCHES:
+    raw = str(source.get(f"DISABLE_{name.upper()}", "") or "").strip().lower()
+    flags[name] = raw not in _ABLATION_TRUTHY
+  return flags
+
+
+def ablation_summary(flags: Mapping[str, bool] | None = None) -> str:
+  """Formats the active switches as `ablation: plan=on preflight=on ...`."""
+  active = parse_ablation() if flags is None else flags
+  return "ablation: " + " ".join(
+      f"{name}={'on' if active.get(name, True) else 'off'}"
+      for name in ABLATION_SWITCHES
+  )
+
+
+# Read at import, like TASK_BUDGET_SEC. Set the DISABLE_* variables in the
+# harness environment before launch; an ablation run changes nothing else.
+ABLATION = parse_ablation()
 SESSION_MARGIN_SEC = 30.0  # keep B at least this far inside the session limit
 MIN_BUDGET_SEC = 30.0
 HARD_STOP_SEC = 30.0  # no model/tool work inside the last 30 s of B
@@ -189,16 +237,23 @@ client = openai.AsyncOpenAI(
     timeout=900,
 )
 
+# Plan-tool pieces are placeholders in WORKER_SYSTEM so DISABLE_PLAN=1 can drop
+# both the tool name from the tool list and the planning instruction.
+PLAN_TOOL_NOTE = " and record_plan"
+PLAN_NOTE = (
+    "- After reading the task and the files it points to, call record_plan with"
+    " every deliverable's exact path and format, what it must contain, and how"
+    " you will verify it. Then execute; if the files show the plan is wrong,"
+    " call record_plan again to correct it.\n"
+)
+
 WORKER_SYSTEM = """You are an expert engineer working on a task in a Linux container. Your tools act inside it: \
-bash (it starts in {workdir}), read_file, write_file, edit_file and record_plan. The container has no internet \
+bash (it starts in {workdir}), read_file, write_file, edit_file{plan_tool}. The container has no internet \
 access.{mcp}
 
 How to work:
 - Read the whole task, then look at the files you were given before choosing an approach.
-- After reading the task and the files it points to, call record_plan with every deliverable's exact path and \
-format, what it must contain, and how you will verify it. Then execute; if the files show the plan is wrong, call \
-record_plan again to correct it.
-- Work in small, verified steps. Compute numbers with code rather than by hand, and check units.
+{plan_note}- Work in small, verified steps. Compute numbers with code rather than by hand, and check units.
 - When the task says how the result is checked (a time limit, a format, a test), check it that way yourself.
 - Write each deliverable exactly where, under the name and in the format the task asks for. Write it early, then \
 improve it.
@@ -435,11 +490,13 @@ RECORD_PLAN_TOOL = {
     },
 }
 
-# Verifiers get only read tools; the worker gets everything.
+# Verifiers get only read tools; the worker gets everything (or only the core
+# four when DISABLE_PLAN=1 removes record_plan).
 READ_ONLY_TOOLS = [
     item for item in TOOLS
     if item["function"]["name"] in ("bash", "read_file")
 ]
+PLAIN_WORKER_TOOLS = list(TOOLS)
 WORKER_TOOLS = list(TOOLS) + [RECORD_PLAN_TOOL]
 
 
@@ -1191,7 +1248,13 @@ class Agent:
     self.mcp_note = ""
     self.plan: dict[str, Any] | None = None
     self.max_tool_rounds = max_tool_rounds
-    self.tools = list(READ_ONLY_TOOLS if self.read_only else WORKER_TOOLS)
+    # Active ablation switches (copy so a task sees a stable configuration;
+    # tests/simulations may patch serve.ABLATION before constructing agents).
+    self.features = dict(ABLATION)
+    worker_tools = (
+        WORKER_TOOLS if self.features["plan"] else PLAIN_WORKER_TOOLS
+    )
+    self.tools = list(READ_ONLY_TOOLS if self.read_only else worker_tools)
     self.messages: list[dict[str, Any]] = []
     self.prompt_tokens = 0
     # Each call asks for output_limit(): output_ceiling (MAX_OUTPUT_TOKENS,
@@ -1240,9 +1303,17 @@ class Agent:
     """Builds the role's system prompt with workdir, MCP note and minutes."""
     left = self.remaining()
     minutes = max(1, int(left // 60))
-    template = WORKER_SYSTEM if self.role == "worker" else VERIFIER_SYSTEM
-    return template.format(
-        workdir=self.session.workdir, mcp=mcp_note, minutes=minutes
+    if self.role != "worker":
+      return VERIFIER_SYSTEM.format(
+          workdir=self.session.workdir, mcp=mcp_note, minutes=minutes
+      )
+    plan_on = self.features["plan"]
+    return WORKER_SYSTEM.format(
+        workdir=self.session.workdir,
+        mcp=mcp_note,
+        minutes=minutes,
+        plan_tool=PLAN_TOOL_NOTE if plan_on else "",
+        plan_note=PLAN_NOTE if plan_on else "",
     )
 
   def wrap_prompt(self, why: str) -> str:
@@ -2089,6 +2160,11 @@ class Agent:
       return (
           f"error: the {self.role} is read-only; {name} is not available"
       )
+    if name == "record_plan" and not self.features["plan"]:
+      return (
+          "error: record_plan is disabled for this run"
+          " (ablation DISABLE_PLAN=1); answer or use the other tools"
+      )
     await self.session.log(f"{self.role}: {name} {preview_args(args)}")
     try:
       if name == "mcp_call":
@@ -2163,6 +2239,11 @@ class Agent:
     """
     if self.read_only:
       return f"error: the {self.role} is read-only; record_plan is not available"
+    if not self.features["plan"]:
+      return (
+          "error: record_plan is disabled for this run"
+          " (ablation DISABLE_PLAN=1); answer or use the other tools"
+      )
     plan = args.get("plan") if isinstance(args.get("plan"), dict) else args
     if not isinstance(plan, dict):
       return "error: record_plan expects an object with a deliverables list"
@@ -3119,6 +3200,14 @@ VERIFY_PREFLIGHT_CHARS = 16_000
 
 def summarize_preflight(preflight: Any) -> dict[str, Any]:
   """Builds the compact preflight JSON summary shown to the verifier."""
+  if preflight is None:
+    # DISABLE_PREFLIGHT=1: tell the verifier the report is absent, not clean.
+    return {
+        "disabled": True,
+        "ok": True,
+        "checks": [],
+        "deliverables": [],
+    }
   checks: list[dict[str, Any]] = []
   deliverables: list[dict[str, Any]] = []
   if isinstance(preflight, dict):
@@ -3308,11 +3397,15 @@ def verification_note(
     budget: Budget,
 ) -> str:
   """Builds the short `[verification] ...` note appended to the final message."""
-  counts = preflight_counts(preflight)
-  parts = [
-      f"preflight: {counts['pass']} pass, {counts['fail']} fail,"
-      f" {counts['warn']} warn"
-  ]
+  if preflight is None:
+    # DISABLE_PREFLIGHT=1: say disabled rather than "0 pass, 0 fail, 0 warn".
+    parts = ["preflight: disabled (DISABLE_PREFLIGHT=1)"]
+  else:
+    counts = preflight_counts(preflight)
+    parts = [
+        f"preflight: {counts['pass']} pass, {counts['fail']} fail,"
+        f" {counts['warn']} warn"
+    ]
   for record in rounds:
     text = (
         f"round {record.get('round')}: verifier"
@@ -3496,8 +3589,14 @@ async def run_verifier(
 async def run_task(
     session: taskbridge.Session, task_started: float
 ) -> str:
-  """Runs the full plan/execute/preflight/verify/repair loop for one task."""
+  """Runs the plan/execute/preflight/verify/repair loop for one task.
+
+  The four ablation switches (DISABLE_PLAN / DISABLE_PREFLIGHT / DISABLE_VERIFY
+  / DISABLE_REPAIR) default to on; each skips its stage while keeping the rest
+  of the loop, the budget, and the final-message composition intact.
+  """
   budget = Budget(session)
+  features = dict(ABLATION)
   verifier_model = role_model("verifier")
   session_left = session.time_left()
   left_text = (
@@ -3510,6 +3609,11 @@ async def run_task(
       f" (target={budget.target:.0f}s, session_left={left_text}),"
       f" mcp_servers={len(session.mcp_servers)}",
   )
+  # Evidence line: one exact "ablation: plan=... preflight=... ..." log record
+  # per task so run logs / frames JSON can identify the configuration.
+  await safe_log(session, ablation_summary(features))
+  if not features["preflight"]:
+    await safe_log(session, "preflight disabled (DISABLE_PREFLIGHT=1)")
 
   # --- Plan + execute: one worker conversation; it calls record_plan early.
   worker_until = budget.share(WORKER_SHARE)
@@ -3569,9 +3673,12 @@ async def run_task(
 
   for round_no in range(1, MAX_FIX_ROUNDS + 1):
     # (a) Deterministic preflight first: missing/corrupt files are caught
-    # without spending verifier model calls.
+    # without spending verifier model calls. DISABLE_PREFLIGHT=1 skips it.
     if need_preflight:
-      preflight = await run_preflight(session, manifest, budget)
+      if features["preflight"]:
+        preflight = await run_preflight(session, manifest, budget)
+      else:
+        preflight = None
       need_preflight = False
     preflight_gap_list = preflight_gaps(preflight)
 
@@ -3595,7 +3702,13 @@ async def run_task(
         "repair": None,
     }
     verifier_gap_list: list[dict[str, Any]] = []
-    if budget.can_start(v_until, v_min):
+    if not features["verify"]:
+      record["verifier"] = "disabled"
+      await safe_log(
+          session,
+          f"round {round_no}: verifier disabled (DISABLE_VERIFY=1)",
+      )
+    elif budget.can_start(v_until, v_min):
       prompt = build_verifier_prompt(
           session,
           plan,
@@ -3631,6 +3744,18 @@ async def run_task(
       break
 
     # (d/e) Repair on the worker's conversation with the repair deadline.
+    # DISABLE_REPAIR=1: no repair turn; the gaps stay unresolved and the loop
+    # goes straight to the final gate/composition after this round.
+    if not features["repair"]:
+      unresolved = merged
+      record["repair"] = "disabled"
+      rounds.append(record)
+      await safe_log(
+          session,
+          f"round {round_no}: repair disabled (DISABLE_REPAIR=1);"
+          f" {len(merged)} gap(s) left unresolved",
+      )
+      break
     r_until = repair_until(budget, round_no)
     if round_no == 1:
       # A short repair is still better than none: round 1 only needs
@@ -3701,42 +3826,45 @@ async def run_task(
   # --- Final gate: refresh preflight after the last repair, optionally run a
   # fresh re-verify (up to a third verifier call), then collect open gaps.
   if need_preflight:
-    if budget.remaining() > 3.0:
+    if features["preflight"] and budget.remaining() > 3.0:
       preflight = await run_preflight(session, manifest, budget)
     need_preflight = False
   final_preflight_gaps = preflight_gaps(preflight)
   if last_repaired_gaps and not post_repair_verified:
-    v_until = verify_until(budget, 2)
-    if budget.can_start(v_until, MIN_RECHECK_SEC):
-      prompt = build_verifier_prompt(
-          session,
-          plan,
-          summary,
-          preflight,
-          manifest,
-          previous_gaps=last_repaired_gaps,
-          final=True,
-      )
-      status, _reply, final_verify_gaps = await run_verifier(
-          session,
-          budget,
-          mcp_pool,
-          label="final re-check",
-          until=v_until,
-          stop=HARD_STOP_SEC,
-          prompt=prompt,
-      )
-      final_verify = {
-          "verifier": status,
-          "gaps": len(final_verify_gaps),
-      }
-      post_repair_verified = True
+    if not features["verify"]:
+      await safe_log(session, "final re-verify disabled (DISABLE_VERIFY=1)")
     else:
-      await safe_log(
-          session,
-          "final re-verify skipped"
-          f" (left={int(max(0.0, budget.remaining()))}s)",
-      )
+      v_until = verify_until(budget, 2)
+      if budget.can_start(v_until, MIN_RECHECK_SEC):
+        prompt = build_verifier_prompt(
+            session,
+            plan,
+            summary,
+            preflight,
+            manifest,
+            previous_gaps=last_repaired_gaps,
+            final=True,
+        )
+        status, _reply, final_verify_gaps = await run_verifier(
+            session,
+            budget,
+            mcp_pool,
+            label="final re-check",
+            until=v_until,
+            stop=HARD_STOP_SEC,
+            prompt=prompt,
+        )
+        final_verify = {
+            "verifier": status,
+            "gaps": len(final_verify_gaps),
+        }
+        post_repair_verified = True
+      else:
+        await safe_log(
+            session,
+            "final re-verify skipped"
+            f" (left={int(max(0.0, budget.remaining()))}s)",
+        )
   combined_final = merge_gaps(
       final_preflight_gaps, final_verify_gaps if final_verify else []
   )
@@ -3744,9 +3872,14 @@ async def run_task(
     unresolved = combined_final
   else:
     unresolved = merge_gaps(unresolved, final_preflight_gaps)
+  # With DISABLE_VERIFY=1 there is no independent re-check to miss: remaining
+  # deterministic failures are already in `unresolved`, so do not add the
+  # "not re-verified after the final repair" note.
   unverified_gaps = (
       list(last_repaired_gaps)
-      if last_repaired_gaps and not post_repair_verified
+      if last_repaired_gaps
+      and not post_repair_verified
+      and features["verify"]
       else []
   )
   if not summary:

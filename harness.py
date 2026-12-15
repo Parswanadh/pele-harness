@@ -49,11 +49,14 @@ import taskbridge
 
 # Re-exported public surface (imported from serve.py in the same directory).
 from serve import (  # noqa: F401  pylint: disable=unused-import
+    ABLATION,
     Agent,
     Budget,
+    ablation_summary,
     build_manifest,
     compose_final,
     merge_gaps,
+    parse_ablation,
     parse_verifier_reply,
     preflight_gaps,
     role_model,
@@ -63,11 +66,14 @@ from serve import (  # noqa: F401  pylint: disable=unused-import
 )
 
 __all__ = [
+    "ABLATION",
     "Agent",
     "Budget",
+    "ablation_summary",
     "build_manifest",
     "compose_final",
     "merge_gaps",
+    "parse_ablation",
     "parse_verifier_reply",
     "preflight_gaps",
     "role_model",

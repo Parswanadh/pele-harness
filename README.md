@@ -39,12 +39,12 @@ fallback) and logs the traceback to stderr.
 | File | Purpose |
 |---|---|
 | `serve.py` | Harness implementation and serve entry (`taskbridge.run(solve)`): worker/verifier loop, streaming, retries, compaction, MCP discovery and role filtering, budget scheduler, preflight bridge, gap parsing/merging, repair rounds, final message. |
-| `harness.py` | Public orchestration module at the repo root required by the Stage-1 layout. It re-exports `solve`, `run_task`, `Agent`, `Budget`, `role_model`, and the manifest/gap/final helpers from `serve.py`, and can also be run directly (`python harness.py`). |
+| `harness.py` | Public orchestration module at the repo root required by the Stage-1 layout. It re-exports `solve`, `run_task`, `Agent`, `Budget`, `role_model`, the ablation helpers (`ABLATION`, `parse_ablation`, `ablation_summary`), and the manifest/gap/final helpers from `serve.py`, and can also be run directly (`python harness.py`). |
 | `preflight.py` | Standalone stdlib-only deterministic checker. The harness copies it to `/tmp/ple_preflight.py` in the task container and runs `python3 /tmp/ple_preflight.py /tmp/ple_manifest.json`; it is also usable on the host. |
 | `taskbridge.py` | Serve-protocol implementation (verbatim from the sample submissions; do not fork). |
 | `submission.yaml` | Model declaration, build command, serve command, and `env` (owned outside this harness implementation; see config below). |
 | `tests/test_preflight.py` | 70 stdlib-only tests: valid/corrupt zip, docx/xlsx/pptx, pdf, ifc, py, json, csv, md placeholders, symlinks, missing files, 90/95 MiB limits, directory freshness, instruction paths, workdir-scan fallback, manifest errors, non-mutation. Proves corrupt inputs fail. |
-| `tests/test_budget.py` | 41 tests: effective budget math, wrap floors, phase thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe, final message composition, `harness.py` re-exports. |
+| `tests/test_budget.py` | 48 tests: effective budget math, wrap floors, phase thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, ablation switch parsing/plan gating/disabled-state note wording, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe, final message composition, `harness.py` re-exports. |
 | `README.md` | This file. |
 
 Copied sample code keeps its Apache-2.0 header; the harness is Apache-2.0.
@@ -256,6 +256,61 @@ standard Chat Completions tool protocol unchanged. Local runs use the mirror so
 the worker can see command and MCP output (and `record_plan`, `read_file`,
 `write_file` results). The mirror is clipped at 20,000 chars per result.
 
+## Ablation switches
+
+For the write-up's ablation table the four pipeline stages can be switched off
+independently with environment variables. They are read at import (like
+`TASK_BUDGET_SEC`), default to the full pipeline, and change nothing else: the
+budget scheduler, streaming/retries, compaction, MCP handling, worker summary
+and final-message composition stay the same. Set the variables in the harness
+environment (e.g. exported before `host_smoke.sh`, or in `submission.yaml`
+`env` for an ablation build).
+
+| Variable | `=1` disables | Effect |
+|---|---|---|
+| `DISABLE_PLAN` | plan stage | `record_plan` is not offered in the worker's tool list and is not mentioned in the worker prompt; a hallucinated `record_plan` call returns `error: record_plan is disabled for this run`. The manifest falls back to instruction-derived paths and, if there are none, the preflight workdir scan. |
+| `DISABLE_PREFLIGHT` | deterministic preflight | `run_preflight` is never called (`preflight = None`, no preflight gaps, no preflight `/tmp` writes). Logs `preflight disabled (DISABLE_PREFLIGHT=1)`; the final note says `preflight: disabled (DISABLE_PREFLIGHT=1)`; the verifier is told the report is disabled rather than shown an empty pass. |
+| `DISABLE_VERIFY` | verifier calls | No verifier runs in any round and no final re-verify runs; preflight (and repair, if enabled) still drive the loop. Logs `verifier disabled (DISABLE_VERIFY=1)`; rounds report `verifier disabled`; a repair that follows a preflight failure is not marked "not re-verified". |
+| `DISABLE_REPAIR` | repair turns | After plan + worker + preflight + verify, no gap list is sent back to the worker; the loop goes straight to the final gate/compose and reports any gaps as `unresolved`. Rounds report `repair disabled`. |
+
+Truthy values are `1`, `true`, `yes`, `on` (case-insensitive); unset, `0`,
+`false` and anything else leave the stage enabled. The active configuration is
+logged once at task start, so run logs / frames / evidence JSON record it:
+
+```
+ablation: plan=on preflight=on verify=on repair=on
+```
+
+Ladder mapping used for the ablation table:
+
+| Config | Env vars | Stages active |
+|---|---|---|
+| A0 (baseline) | `DISABLE_PLAN=1 DISABLE_PREFLIGHT=1 DISABLE_VERIFY=1 DISABLE_REPAIR=1` | worker loop + budget only (custom-openai-style, with the `[verification]` note showing disabled stages) |
+| A1 | `DISABLE_PREFLIGHT=1 DISABLE_VERIFY=1 DISABLE_REPAIR=1` | plan |
+| A2 | `DISABLE_VERIFY=1 DISABLE_REPAIR=1` | plan + preflight |
+| A3 | `DISABLE_REPAIR=1` | plan + preflight + verify |
+| A4 (default) | (none) | plan + preflight + verify + repair (+ re-verify) |
+
+Examples:
+
+```bash
+# A0 host smoke (worker loop only)
+DISABLE_PLAN=1 DISABLE_PREFLIGHT=1 DISABLE_VERIFY=1 DISABLE_REPAIR=1 tools/host_smoke.sh smoke
+# A2 (plan + preflight, no verifier/repair)
+DISABLE_VERIFY=1 DISABLE_REPAIR=1 tools/host_smoke.sh deliverable
+# A4 (default)
+tools/host_smoke.sh all
+```
+
+With `DISABLE_VERIFY=1` and repair enabled, preflight failures still drive
+repair; with `DISABLE_PREFLIGHT=1` and verify enabled, verifier gaps drive
+repair. With `DISABLE_REPAIR=1`, gaps found by preflight and/or the verifier
+are reported as `unresolved` in the final note and no worker repair turn runs.
+`tests/test_budget.py` covers switch parsing, the plan-tool/prompt gating, the
+disabled-state wording in the final note, and the `ablation:` summary line;
+the A0–A4 ladder and the repair/verify combinations were also exercised
+end-to-end with the host mock during development (see Tests).
+
 ## Environment variables and configuration
 
 | Variable | Default | Meaning |
@@ -270,6 +325,7 @@ the worker can see command and MCP output (and `record_plan`, `read_file`,
 | `REASONING_EFFORT` | per model | Overrides the default (`max` for Claude/GLM/GPT-6/DeepSeek-V4, `high` otherwise). |
 | `VERIFIER_MODEL` | unset | **Local only**: verifier model override, honored only for `openai-compatible/` entries. Remove before final submission. |
 | `MIRROR_TOOL_RESULTS` | `auto` | Local-dev tool-result mirror; `auto` = on for `openai-compatible/`, off for `google-cloud/`. |
+| `DISABLE_PLAN`, `DISABLE_PREFLIGHT`, `DISABLE_VERIFY`, `DISABLE_REPAIR` | unset (all stages on) | Ablation switches; `=1` (or `true`/`yes`/`on`) disables that stage. See "Ablation switches". |
 | `PYTHONDONTWRITEBYTECODE` | — | Set `"1"` in `submission.yaml` so the read-only `/opt/harness` gets no `__pycache__` writes. |
 
 ### Local dev configuration (current `submission.yaml`)
@@ -307,7 +363,7 @@ needed):
 ```bash
 python3 -m py_compile serve.py preflight.py harness.py tests/test_preflight.py tests/test_budget.py
 python3 tests/test_preflight.py     # 70 tests, ~10 s (includes 90/96 MiB fixtures)
-python3 tests/test_budget.py        # 41 tests, <1 s
+python3 tests/test_budget.py        # 48 tests, <1 s
 ```
 
 The preflight tests build fixtures in a temp directory and run the real

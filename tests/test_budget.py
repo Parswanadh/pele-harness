@@ -28,6 +28,7 @@ endpoint.  Nothing here touches the network or the task container.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
@@ -48,7 +49,15 @@ os.environ.setdefault("TASK_BUDGET_SEC", "3600")
 os.environ.setdefault("MAX_OUTPUT_TOKENS", "16000")
 os.environ.setdefault("COMPACT_AT_TOKENS", "150000")
 os.environ.setdefault("CONTEXT_WINDOW", "4194304")
-for _name in ("VERIFIER_MODEL", "PLANNER_MODEL", "REASONING_EFFORT"):
+for _name in (
+    "VERIFIER_MODEL",
+    "PLANNER_MODEL",
+    "REASONING_EFFORT",
+    "DISABLE_PLAN",
+    "DISABLE_PREFLIGHT",
+    "DISABLE_VERIFY",
+    "DISABLE_REPAIR",
+):
   os.environ.pop(_name, None)
 
 
@@ -412,8 +421,179 @@ class MirrorAndModuleTests(unittest.TestCase):
     self.assertIs(harness.Agent, serve.Agent)
     self.assertIs(harness.Budget, serve.Budget)
     for name in ("build_manifest", "merge_gaps", "parse_verifier_reply",
-                 "role_model"):
+                 "role_model", "parse_ablation", "ablation_summary"):
       self.assertIn(name, harness.__all__)
+    self.assertEqual(harness.ABLATION, serve.ABLATION)
+
+
+class AblationTests(unittest.TestCase):
+  """DISABLE_* switch parsing and plan-tool gating."""
+
+  def setUp(self) -> None:
+    self._saved_ablation = dict(serve.ABLATION)
+    self._saved_env = {
+        name: os.environ.get(name)
+        for name in ("DISABLE_PLAN", "DISABLE_PREFLIGHT", "DISABLE_VERIFY",
+                     "DISABLE_REPAIR")
+    }
+
+  def tearDown(self) -> None:
+    serve.ABLATION = self._saved_ablation
+    for name, value in self._saved_env.items():
+      if value is None:
+        os.environ.pop(name, None)
+      else:
+        os.environ[name] = value
+
+  def test_default_is_full_pipeline(self) -> None:
+    self.assertEqual(
+        serve.parse_ablation({}),
+        {"plan": True, "preflight": True, "verify": True, "repair": True},
+    )
+    self.assertEqual(
+        serve.parse_ablation({
+            "DISABLE_PLAN": "0",
+            "DISABLE_PREFLIGHT": "false",
+            "DISABLE_VERIFY": "",
+            "DISABLE_REPAIR": "no",
+        }),
+        {"plan": True, "preflight": True, "verify": True, "repair": True},
+    )
+    # test_budget pops DISABLE_* before importing serve, so the module default
+    # must be the full pipeline.
+    self.assertEqual(
+        serve.ABLATION,
+        {"plan": True, "preflight": True, "verify": True, "repair": True},
+    )
+
+  def test_disable_values(self) -> None:
+    for truthy in ("1", "true", "TRUE", " yes ", "on"):
+      self.assertEqual(
+          serve.parse_ablation({"DISABLE_PLAN": truthy}),
+          {"plan": False, "preflight": True, "verify": True, "repair": True},
+          truthy,
+      )
+    self.assertEqual(
+        serve.parse_ablation({"DISABLE_PREFLIGHT": "1"}),
+        {"plan": True, "preflight": False, "verify": True, "repair": True},
+    )
+    self.assertEqual(
+        serve.parse_ablation({"DISABLE_VERIFY": "1"}),
+        {"plan": True, "preflight": True, "verify": False, "repair": True},
+    )
+    self.assertEqual(
+        serve.parse_ablation({"DISABLE_REPAIR": "1"}),
+        {"plan": True, "preflight": True, "verify": True, "repair": False},
+    )
+
+  def test_ladder_configs(self) -> None:
+    a0 = serve.parse_ablation({
+        "DISABLE_PLAN": "1", "DISABLE_PREFLIGHT": "1",
+        "DISABLE_VERIFY": "1", "DISABLE_REPAIR": "1",
+    })
+    self.assertEqual(
+        serve.ablation_summary(a0),
+        "ablation: plan=off preflight=off verify=off repair=off",
+    )
+    a1 = serve.parse_ablation({
+        "DISABLE_PREFLIGHT": "1", "DISABLE_VERIFY": "1",
+        "DISABLE_REPAIR": "1",
+    })
+    self.assertEqual(
+        serve.ablation_summary(a1),
+        "ablation: plan=on preflight=off verify=off repair=off",
+    )
+    a2 = serve.parse_ablation({"DISABLE_VERIFY": "1", "DISABLE_REPAIR": "1"})
+    self.assertEqual(
+        serve.ablation_summary(a2),
+        "ablation: plan=on preflight=on verify=off repair=off",
+    )
+    a3 = serve.parse_ablation({"DISABLE_REPAIR": "1"})
+    self.assertEqual(
+        serve.ablation_summary(a3),
+        "ablation: plan=on preflight=on verify=on repair=off",
+    )
+    self.assertEqual(
+        serve.ablation_summary(serve.parse_ablation({})),
+        "ablation: plan=on preflight=on verify=on repair=on",
+    )
+
+  def test_parse_ablation_reads_environment_when_not_given(self) -> None:
+    os.environ["DISABLE_PLAN"] = "1"
+    os.environ["DISABLE_REPAIR"] = "true"
+    flags = serve.parse_ablation()
+    self.assertFalse(flags["plan"])
+    self.assertTrue(flags["preflight"])
+    self.assertTrue(flags["verify"])
+    self.assertFalse(flags["repair"])
+    os.environ.pop("DISABLE_PLAN")
+    os.environ.pop("DISABLE_REPAIR")
+    self.assertTrue(serve.parse_ablation()["plan"])
+    self.assertEqual(
+        serve.ablation_summary(),
+        "ablation: plan=on preflight=on verify=on repair=on",
+    )
+
+  def test_plan_switch_controls_tool_and_prompt(self) -> None:
+    # Default: record_plan offered and instructed.
+    worker = serve.Agent(FakeSession(4000), role="worker")
+    self.assertIn("record_plan", {t["function"]["name"] for t in worker.tools})
+    self.assertIn("call record_plan", worker.system_prompt(""))
+    # DISABLE_PLAN=1: absent from tools, no instruction, calls are refused.
+    serve.ABLATION = serve.parse_ablation({"DISABLE_PLAN": "1"})
+    worker = serve.Agent(FakeSession(4000), role="worker")
+    names = {t["function"]["name"] for t in worker.tools}
+    self.assertEqual(names, {"bash", "read_file", "write_file", "edit_file"})
+    prompt = worker.system_prompt("")
+    self.assertNotIn("record_plan", prompt)
+    self.assertIn("edit_file.", prompt)
+    result = asyncio.run(
+        worker.run_tool("record_plan", {"deliverables": [{"path": "x"}]})
+    )
+    self.assertIn("disabled", result)
+    self.assertIsNone(worker.plan)
+    # Verifier tools are unchanged by the plan switch.
+    verifier = serve.Agent(FakeSession(4000), role="verifier")
+    self.assertEqual(
+        {t["function"]["name"] for t in verifier.tools},
+        {"bash", "read_file"},
+    )
+
+  def test_preflight_disabled_note_and_summary(self) -> None:
+    self.assertTrue(serve.summarize_preflight(None)["disabled"])
+    self.assertEqual(serve.summarize_preflight(None)["checks"], [])
+    note = serve.verification_note(
+        None,
+        [{"round": 1, "verifier": "disabled", "repair": None}],
+        None,
+        [],
+        [],
+        FixedBudget(3600, 3600, elapsed=5.0),
+    )
+    self.assertIn("preflight: disabled", note)
+    self.assertIn("round 1: verifier disabled", note)
+    self.assertNotIn("0 pass", note)
+
+  def test_disabled_repair_and_verify_note_wording(self) -> None:
+    merged = serve.merge_gaps([{
+        "source": "preflight", "severity": "hard",
+        "requirement": "preflight format check at /app/out.zip must pass",
+        "evidence": "not a valid zip", "fix": "rebuild it",
+        "path": "/app/out.zip", "raw": "",
+    }], [])
+    note = serve.verification_note(
+        {"ok": False, "checks": [
+            {"path": "/app/out.zip", "check": "format", "status": "fail"},
+        ]},
+        [{"round": 1, "verifier": "disabled", "repair": "disabled"}],
+        None,
+        merged,
+        [],
+        FixedBudget(3600, 3600, elapsed=5.0),
+    )
+    self.assertIn("round 1: verifier disabled -> repair disabled", note)
+    self.assertIn("unresolved:", note)
+    self.assertIn("G-01", note)
 
 
 class ManifestTests(unittest.TestCase):
