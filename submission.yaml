@@ -23,8 +23,8 @@ install: >-
 serve: /opt/harness/venv/bin/python {src}/serve.py
 env:
   MAX_OUTPUT_TOKENS: "16000"
-  COMPACT_AT_TOKENS: "150000"
-  CONTEXT_WINDOW: "4194304"
-  TASK_BUDGET_SEC: "3600"
+  COMPACT_AT_TOKENS: "80000"
+  CONTEXT_WINDOW: "262144"
+  TASK_BUDGET_SEC: "2400"
   VERIFIER_MODEL: "iceman-contributor-free"
   PYTHONDONTWRITEBYTECODE: "1"
