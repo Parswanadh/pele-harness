@@ -31,7 +31,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 import types
 import unittest
@@ -947,6 +949,297 @@ class ManifestTests(unittest.TestCase):
     self.assertEqual(
         paths, ["/app/files/memo.md",
                 "/filesystem/foo/output/submission.zip"]
+    )
+
+  def test_flatten_nested_archive_members_onto_archive(self) -> None:
+    task_path = "/filesystem/batch__example_task/output/submission.zip"
+    wrong = "/filesystem/output/submission.zip"
+    plan = {
+        "deliverables": [
+            {"path": wrong, "format": "zip",
+             "required_content": ["lateral_schedule.xlsx"],
+             "verification": "unzip -l"},
+            {"path": wrong + "/lateral_schedule.xlsx", "format": "xlsx"},
+            {"path": wrong + "/diaphragm_plan.dxf", "format": "dxf"},
+        ],
+        "approach": "zip the outputs",
+    }
+    instruction = f"Put the archive at `{task_path}`."
+    session = FakeSession(workdir="/app", instruction=instruction)
+    notes: list[dict] = []
+    manifest = serve.build_manifest(session, plan, 7.0, notes=notes)
+    deliverables = manifest["deliverables"]
+    self.assertEqual(len(deliverables), 1)
+    archive = deliverables[0]
+    self.assertEqual(archive["path"], task_path)
+    self.assertEqual(archive["kind"], "file")
+    self.assertEqual(archive["format"], "zip")
+    self.assertEqual(
+        archive["zip_members"], ["lateral_schedule.xlsx", "diaphragm_plan.dxf"]
+    )
+    # Plan provenance fields survive reconciliation + flattening.
+    self.assertEqual(archive["required_content"], ["lateral_schedule.xlsx"])
+    self.assertEqual(archive["verification"], "unzip -l")
+    # No nested member is emitted as a standalone deliverable.
+    self.assertNotIn(wrong, [entry["path"] for entry in deliverables])
+    # Notes: reconciled first, then the two flattened members.
+    self.assertEqual([note["kind"] for note in notes],
+                     ["reconciled", "flattened", "flattened"])
+    self.assertEqual(notes[0]["old"], wrong)
+    self.assertEqual(notes[0]["new"], task_path)
+    self.assertEqual(
+        serve.format_plan_note(notes[0]),
+        f"reconciled {wrong} -> {task_path} (instruction path)",
+    )
+    self.assertTrue(notes[1]["attached"])
+    self.assertEqual(
+        serve.format_plan_note(notes[1]),
+        f"flattened nested path {wrong}/lateral_schedule.xlsx -> member of"
+        f" {task_path}",
+    )
+    self.assertEqual(notes[2]["path"], wrong + "/diaphragm_plan.dxf")
+
+  def test_flatten_without_archive_deliverable(self) -> None:
+    plan = {"deliverables": [
+        {"path": "/filesystem/output/submission.zip/member.xlsx"},
+    ]}
+    # No instruction paths: the nested entry has no archive deliverable and is
+    # skipped with a log-ready note.
+    entries, notes = serve.normalize_plan_deliverables(plan, "/app", [])
+    self.assertEqual(entries, [])
+    self.assertEqual(len(notes), 1)
+    self.assertFalse(notes[0]["attached"])
+    self.assertEqual(
+        notes[0]["archive"], "/filesystem/output/submission.zip"
+    )
+    self.assertIn(
+        "flattened nested path /filesystem/output/submission.zip/member.xlsx"
+        " -> member of /filesystem/output/submission.zip",
+        serve.format_plan_note(notes[0]),
+    )
+    self.assertIn("archive is not a deliverable", serve.format_plan_note(notes[0]))
+    self.assertIn(
+        "archive is not in the plan",
+        serve.format_record_plan_note(notes[0]),
+    )
+    # When the instruction names the archive path, the archive is added from
+    # the task statement and the member is attached to it.
+    task_path = "/filesystem/batch__example_task/output/submission.zip"
+    session = FakeSession(
+        workdir="/app", instruction=f"Write `{task_path}`."
+    )
+    got: list[dict] = []
+    manifest = serve.build_manifest(session, plan, 7.0, notes=got)
+    self.assertEqual([e["path"] for e in manifest["deliverables"]],
+                     [task_path])
+    self.assertEqual(manifest["deliverables"][0]["zip_members"],
+                     ["member.xlsx"])
+    self.assertEqual([n["kind"] for n in got],
+                     ["flattened", "added_instruction_path"])
+    self.assertTrue(got[0]["attached"])
+    self.assertEqual(got[0]["archive"], task_path)
+    self.assertEqual(got[1]["path"], task_path)
+    self.assertIn(
+        f"added instruction path {task_path}",
+        serve.format_plan_note(got[1]),
+    )
+
+  def test_reconcile_wrong_dir_matching_basename(self) -> None:
+    task_path = "/filesystem/batch__example_task/output/submission.zip"
+    wrong = "/filesystem/output/submission.zip"
+    plan = {"deliverables": [{
+        "path": wrong, "format": "zip",
+        "required_content": ["member.xlsx"],
+        "verification": "python3 -c ...",
+        "zip_members": ["member.xlsx"],
+    }]}
+    session = FakeSession(
+        workdir="/app", instruction=f"Deliver the zip to `{task_path}`."
+    )
+    notes: list[dict] = []
+    manifest = serve.build_manifest(session, plan, 7.0, notes=notes)
+    entry = manifest["deliverables"][0]
+    self.assertEqual(manifest["deliverables"][0]["path"], task_path)
+    self.assertEqual(entry["format"], "zip")
+    self.assertEqual(entry["required_content"], ["member.xlsx"])
+    self.assertEqual(entry["verification"], "python3 -c ...")
+    self.assertEqual(entry["zip_members"], ["member.xlsx"])
+    self.assertEqual(len(notes), 1)
+    self.assertEqual(notes[0],
+                     {"kind": "reconciled", "old": wrong, "new": task_path})
+    self.assertIn(task_path, manifest["instruction_paths"])
+    # The task-statement path is checked as a deliverable, not only as an
+    # instruction path.
+    self.assertEqual([e["path"] for e in manifest["deliverables"]],
+                     [task_path])
+
+  def test_reconcile_prefers_existing_parent_then_deepest(self) -> None:
+    tmp = tempfile.mkdtemp(prefix="ple-manifest-")
+    try:
+      work = os.path.join(tmp, "app")
+      os.makedirs(work)
+      shallow = os.path.join(work, "out", "submission.zip")
+      deep = os.path.join(work, "deep", "task", "output", "submission.zip")
+      wrong = os.path.join(work, "wrong", "submission.zip")
+      instruction = f"Write `{shallow}` or `{deep}`."
+      plan = {"deliverables": [{"path": wrong, "format": "zip"}]}
+      session = FakeSession(workdir=work, instruction=instruction)
+      # Only the shallow candidate's parent exists -> it wins.
+      os.makedirs(os.path.dirname(shallow))
+      manifest = serve.build_manifest(session, plan, 1.0)
+      self.assertEqual([e["path"] for e in manifest["deliverables"]],
+                       [shallow])
+      # Both parents exist -> the deeper task folder wins.
+      os.makedirs(os.path.dirname(deep))
+      manifest = serve.build_manifest(session, plan, 1.0)
+      self.assertEqual([e["path"] for e in manifest["deliverables"]],
+                       [deep])
+      # Neither parent exists -> the deeper task folder still wins.
+      shutil.rmtree(os.path.dirname(shallow))
+      shutil.rmtree(os.path.join(work, "deep"))
+      manifest = serve.build_manifest(session, plan, 1.0)
+      self.assertEqual([e["path"] for e in manifest["deliverables"]],
+                       [deep])
+    finally:
+      shutil.rmtree(tmp, ignore_errors=True)
+
+  def test_reconcile_no_match_or_already_correct(self) -> None:
+    session = FakeSession(
+        workdir="/app",
+        instruction="Write `/app/files/memo.md` and `/app/data/loads.csv`.",
+    )
+    # Basename does not match any instruction path -> unchanged, no notes.
+    plan = {"deliverables": [{"path": "/app/other/report.pdf",
+                              "format": "pdf"}]}
+    notes: list[dict] = []
+    manifest = serve.build_manifest(session, plan, 1.0, notes=notes)
+    self.assertEqual([e["path"] for e in manifest["deliverables"]],
+                     ["/app/other/report.pdf"])
+    self.assertEqual(notes, [])
+    # Basename matches only a reference-like instruction path -> unchanged.
+    plan = {"deliverables": [{"path": "/app/other/loads.csv",
+                              "format": "csv"}]}
+    notes = []
+    manifest = serve.build_manifest(session, plan, 1.0, notes=notes)
+    self.assertEqual([e["path"] for e in manifest["deliverables"]],
+                     ["/app/other/loads.csv"])
+    self.assertEqual(notes, [])
+    # Already at the instruction path -> unchanged, no note.
+    plan = {"deliverables": [{"path": "/app/files/memo.md",
+                              "format": "md"}]}
+    notes = []
+    manifest = serve.build_manifest(session, plan, 1.0, notes=notes)
+    self.assertEqual([e["path"] for e in manifest["deliverables"]],
+                     ["/app/files/memo.md"])
+    self.assertEqual(notes, [])
+    self.assertIsNone(serve.choose_instruction_path("/app/x", []))
+
+  def test_instruction_fallback_folds_archive_members(self) -> None:
+    archive = "/filesystem/batch__example_task/output/submission.zip"
+    instruction = (
+        f"Put the archive at `{archive}`; it must contain"
+        f" `{archive}/lateral_schedule.xlsx` and"
+        f" `{archive}/diaphragm_plan.dxf`."
+    )
+    paths, deliverables = serve.instruction_manifest_paths(
+        instruction, "/app"
+    )
+    self.assertEqual(paths, [archive])
+    self.assertEqual(deliverables, [{
+        "path": archive,
+        "kind": "file",
+        "zip_members": ["lateral_schedule.xlsx", "diaphragm_plan.dxf"],
+    }])
+    # Archive named only through a nested member path: the archive path is
+    # still what must exist, with the remainder as a member expectation.
+    paths, deliverables = serve.instruction_manifest_paths(
+        "Write `/filesystem/task/output/submission.zip/solution.py`.",
+        "/app",
+    )
+    self.assertEqual(paths, ["/filesystem/task/output/submission.zip"])
+    self.assertEqual(deliverables, [{
+        "path": "/filesystem/task/output/submission.zip",
+        "kind": "file",
+        "zip_members": ["solution.py"],
+    }])
+
+  def test_record_plan_feedback_reconciles_and_flattens(self) -> None:
+    task_path = "/filesystem/batch__example_task/output/submission.zip"
+    wrong = "/filesystem/output/submission.zip"
+    agent = serve.Agent(
+        FakeSession(
+            workdir="/app",
+            instruction=f"Deliver the archive to `{task_path}`.",
+        ),
+        role="worker",
+    )
+    result = asyncio.run(agent.run_tool("record_plan", {
+        "deliverables": [
+            {"path": wrong, "format": "zip"},
+            {"path": wrong + "/lateral_schedule.xlsx", "format": "xlsx"},
+        ],
+    }))
+    self.assertTrue(result.startswith(
+        f"plan recorded; note: reconciled deliverable {wrong} to {task_path}"
+    ), result)
+    self.assertIn(
+        f"; note: flattened nested path {wrong}/lateral_schedule.xlsx ->"
+        f" member of {task_path}",
+        result,
+    )
+    # The worker's recorded plan is kept raw; normalization runs on manifest
+    # build (and on the tool feedback above).
+    self.assertEqual(agent.plan["deliverables"][0]["path"], wrong)
+    # Existing behavior with no matching instruction path: plain answer.
+    plain = serve.Agent(
+        FakeSession(
+            workdir="/app",
+            instruction="Write `/app/files/memo.md`.",
+        ),
+        role="worker",
+    )
+    self.assertEqual(
+        asyncio.run(plain.run_tool("record_plan", {
+            "deliverables": [{"path": "/app/other/report.pdf"}],
+        })),
+        "plan recorded",
+    )
+    # Already correct path: no note.
+    correct = serve.Agent(
+        FakeSession(
+            workdir="/app",
+            instruction=f"Deliver `{task_path}`.",
+        ),
+        role="worker",
+    )
+    self.assertEqual(
+        asyncio.run(correct.run_tool("record_plan", {
+            "deliverables": [{"path": task_path, "format": "zip"}],
+        })),
+        "plan recorded",
+    )
+
+  def test_plan_and_verifier_prompts_exact_paths(self) -> None:
+    worker_prompt = serve.Agent(
+        FakeSession(4000), role="worker"
+    ).system_prompt("")
+    self.assertIn(
+        "Copy deliverable paths EXACTLY from the task statement (including the"
+        " task folder)",
+        worker_prompt,
+    )
+    self.assertIn(
+        "a zip's members are not separate deliverable paths — record the"
+        " archive path and list members under zip_members.",
+        worker_prompt,
+    )
+    verifier_prompt = serve.Agent(
+        FakeSession(4000), role="verifier"
+    ).system_prompt("")
+    self.assertIn(
+        "If a plan path and the task statement disagree, treat the task"
+        " statement's path as authoritative.",
+        verifier_prompt,
     )
 
 

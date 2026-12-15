@@ -44,7 +44,13 @@ Checks performed (generic, no task ids or answers):
   (no absolute paths, no `..`, no backslashes), no duplicate or
   case-colliding member names, optional expected members;
 * docx/xlsx/pptx: valid zip plus the required OOXML parts; optional
-  `required_terms` are searched in extracted XML text;
+  `required_terms` are searched in extracted XML text; optional `zip_members`
+  are checked as archive members like for zip;
+* archive-member paths (e.g. `out/submission.zip/member.xlsx`) are never
+  checked as standalone files: when the archive is a checked deliverable the
+  member is folded into its `zip_members`, otherwise the nested path is
+  skipped with a warning (never a failure). Instruction paths are folded the
+  same way;
 * placeholder markers (TODO/TBD/FIXME/[insert/lorem ipsum) in text files are
   reported as warnings;
 * directories must exist and contain at least one regular file newer than
@@ -109,6 +115,10 @@ DIRECTORY_ROOTS = (
     "/app/output",
     "/app/tools/.apps_data",
 )
+# Archive/office extensions whose path may be followed by member segments in
+# a manifest or task statement (e.g. `out/submission.zip/member.xlsx`). Such a
+# nested path is a member of the archive, never a standalone deliverable.
+ARCHIVE_MEMBER_EXTS = frozenset({".zip", ".docx", ".xlsx", ".pptx"})
 # Reference/input/spec-like path fragments: a missing path under one of these
 # is reported as a warning, never a hard failure.
 REFERENCE_MARKERS = (
@@ -175,6 +185,31 @@ def make_check(path: str, name: str, status: str, detail: str) -> dict:
   """Builds one check row."""
   return {"path": path, "check": name, "status": status,
           "detail": clip(detail)}
+
+
+def split_archive_member(path: str) -> tuple[str, str] | None:
+  """Splits `<archive>/<member>` when an ancestor segment is an archive.
+
+  Args:
+    path: POSIX path, absolute or relative.
+
+  Returns:
+    `(archive_path, member_path)` for the first path segment (other than the
+    last) whose extension is in `ARCHIVE_MEMBER_EXTS`, else None. The member
+    may itself contain slashes. `/x/out.zip` alone is not nested.
+  """
+  if not path:
+    return None
+  normalized = os.path.normpath(path)
+  leading = "/" if normalized.startswith("/") else ""
+  parts = [part for part in normalized.split("/") if part]
+  for index in range(len(parts) - 1):
+    if os.path.splitext(parts[index])[1].lower() in ARCHIVE_MEMBER_EXTS:
+      archive = leading + "/".join(parts[: index + 1])
+      member = "/".join(parts[index + 1:])
+      if archive and member:
+        return archive, member
+  return None
 
 
 def is_dir_entry(entry: dict) -> bool:
@@ -476,6 +511,20 @@ def validate_office(
                      f"{fmt}: no text could be extracted; check the"
                      " document has content"))
     checks += check_required_terms(text, entry, truncated=truncated)
+  expected = entry.get("zip_members")
+  if isinstance(expected, list):
+    wanted = [str(item) for item in expected if str(item).strip()]
+    if wanted:
+      missing = [m for m in wanted if not member_present(m, names)]
+      if missing:
+        shown = ", ".join(missing[:12])
+        if len(missing) > 12:
+          shown += ", ..."
+        checks.append(("zip_members", "fail",
+                       f"missing expected member(s): {shown}"))
+      else:
+        checks.append(("zip_members", "pass",
+                       f"all {len(wanted)} expected member(s) present"))
   return checks, {}
 
 
@@ -868,6 +917,8 @@ def missing_instruction_is_hard(path: str, workdir: str) -> bool:
   checks.
   """
   normalized = path.rstrip("/") or "/"
+  if split_archive_member(normalized) is not None:
+    return False
   root = (workdir or "/").rstrip("/") or "/"
   if normalized in DIRECTORY_ROOTS:
     return True
@@ -990,8 +1041,32 @@ def load_manifest(argv: list[str]) -> dict:
   return data
 
 
+def _merge_zip_members(target: dict, values: object) -> None:
+  """Adds unique zip/office member expectations to a manifest entry."""
+  if not isinstance(values, list):
+    return
+  have = target.get("zip_members")
+  if not isinstance(have, list):
+    have = []
+    target["zip_members"] = have
+  for item in values:
+    member = str(item)
+    if member.strip() and member not in have:
+      have.append(member)
+
+
 def run(manifest: dict) -> dict:
-  """Checks all deliverables and instruction paths in `manifest`."""
+  """Checks all deliverables and instruction paths in `manifest`.
+
+  Archive-member paths (e.g. `out/submission.zip/member.xlsx`) are folded
+  into their archive before checking: when the archive is a checked file
+  deliverable, the member becomes a `zip_members` expectation on that archive
+  (validated by the zip/office validators), and it is never emitted as a
+  standalone `exists` file check. When the archive is not a manifest
+  deliverable, the nested path is skipped with a warning, never a failure.
+  Instruction paths are folded the same way; a missing archive path is still
+  reported by the conservative instruction-path rule.
+  """
   workdir = str(manifest.get("workdir") or os.getcwd())
   try:
     task_started = float(manifest.get("task_started"))
@@ -1006,14 +1081,65 @@ def run(manifest: dict) -> dict:
   checks: list[dict] = []
   deliverable_output: list[dict] = []
   deliverable_paths: set[str] = set()
-  for entry in deliverables:
-    if not isinstance(entry, dict):
+  # Normalize deliverable entries and split nested archive-member paths out.
+  entries: list[dict] = []
+  by_path: dict[str, dict] = {}
+  nested_deliverables: list[tuple[str, str, str]] = []
+  for raw_entry in deliverables:
+    if not isinstance(raw_entry, dict):
       continue
-    raw = str(entry.get("path") or "").strip()
+    raw = str(raw_entry.get("path") or "").strip()
     if not raw:
       continue
     path = raw if os.path.isabs(raw) else os.path.join(workdir, raw)
     path = os.path.normpath(path)
+    split = split_archive_member(path)
+    if split is not None:
+      archive, member = split
+      nested_deliverables.append((path, archive, member))
+      continue
+    entry = dict(raw_entry)
+    entry["path"] = path
+    if isinstance(entry.get("zip_members"), list):
+      entry["zip_members"] = list(entry["zip_members"])
+    existing = by_path.get(path)
+    if existing is not None:
+      _merge_zip_members(existing, entry.get("zip_members"))
+      continue
+    entries.append(entry)
+    by_path[path] = entry
+  # Fold nested members onto the archive deliverable when it is checked as a
+  # file; otherwise remember them for a non-failing warning.
+  pending_nested: list[tuple[str, str, str]] = []
+  for path, archive, member in nested_deliverables:
+    parent = by_path.get(archive)
+    if parent is not None and not is_dir_entry(parent):
+      _merge_zip_members(parent, [member])
+    else:
+      pending_nested.append((path, archive, member))
+  # Fold nested instruction paths into their archive too: attach them to a
+  # checked archive as expected members; otherwise check the archive path
+  # itself (a missing deliverable-like archive is still reported below).
+  folded_instruction_paths: list[str] = []
+  for raw in instruction_paths:
+    if not isinstance(raw, str) or not raw.strip():
+      continue
+    path = raw.strip()
+    if not os.path.isabs(path):
+      path = os.path.join(workdir, path)
+    path = os.path.normpath(path)
+    split = split_archive_member(path)
+    if split is not None:
+      archive, member = split
+      parent = by_path.get(archive)
+      if parent is not None and not is_dir_entry(parent):
+        _merge_zip_members(parent, [member])
+        continue
+      path = archive
+    if path not in folded_instruction_paths:
+      folded_instruction_paths.append(path)
+  for entry in entries:
+    path = entry["path"]
     if path in deliverable_paths:
       continue
     deliverable_paths.add(path)
@@ -1024,13 +1150,23 @@ def run(manifest: dict) -> dict:
     checks.extend(found)
     if info is not None:
       deliverable_output.append(info)
+  # A nested plan path whose archive is not checked must not fail on its own:
+  # skip the standalone file check and point at the archive/member form.
+  for path, archive, member in pending_nested:
+    checks.append(make_check(
+        path, "nested_archive_path", "warn",
+        f"path is a member of archive {archive}, which is not a manifest"
+        " deliverable; skipped as a standalone file check (record the archive"
+        " path as the deliverable and list the member under zip_members)",
+    ))
   # Conservative fallback for manifest-less tasks (no plan, no paths named in
   # the task): check files created under the workdir during this session. No
   # new files means no checks, so a no-op task ("do not create files") is not
   # turned into a failure; a simple "write hello.txt" task still gets
   # deterministic exists/size/format checks.
   has_instruction_paths = any(
-      isinstance(item, str) and item.strip() for item in instruction_paths
+      isinstance(item, str) and item.strip()
+      for item in folded_instruction_paths
   )
   if (
       not deliverable_paths
@@ -1063,7 +1199,9 @@ def run(manifest: dict) -> dict:
         if info is not None:
           deliverable_output.append(info)
   checks.extend(
-      check_instruction_paths(instruction_paths, deliverable_paths, workdir)
+      check_instruction_paths(
+          folded_instruction_paths, deliverable_paths, workdir
+      )
   )
   ok = not any(row["status"] == "fail" for row in checks)
   return {"ok": ok, "checks": checks, "deliverables": deliverable_output}

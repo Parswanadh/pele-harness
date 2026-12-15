@@ -299,6 +299,168 @@ class ZipTests(PreflightTestCase):
     self.assertEqual(self.deliverable_status(result, path, "format"), "fail")
 
 
+class ArchiveMemberTests(PreflightTestCase):
+  """Nested archive-member paths are folded into their archive, never checked
+  as standalone files (including unflattened manifests)."""
+
+  def test_nested_plan_member_folded_into_parent_zip(self) -> None:
+    archive = make_zip(self.p("out", "submission.zip"), {
+        "lateral_schedule.xlsx": b"xlsx",
+        "diaphragm_plan.dxf": b"dxf",
+    })
+    member = archive + "/lateral_schedule.xlsx"
+    code, result, _ = self.run_preflight([
+        {"path": archive, "kind": "file", "format": "zip"},
+        {"path": member, "kind": "file"},
+        {"path": archive + "/diaphragm_plan.dxf", "kind": "file"},
+    ])
+    self.assertEqual(code, 0)
+    self.assertTrue(self.ok(result))
+    self.assertEqual(
+        self.deliverable_status(result, archive, "zip_members"), "pass"
+    )
+    # Never a standalone file check for a nested member path.
+    self.assertEqual(self.checks(result, member), {})
+    self.assertEqual(
+        [row for row in result["checks"] if row["path"] == member], []
+    )
+    self.assertFalse(any(row["status"] == "fail" for row in result["checks"]))
+    self.assertEqual(len(result["deliverables"]), 1)
+
+  def test_nested_plan_member_missing_fails_on_parent_zip(self) -> None:
+    archive = make_zip(self.p("out", "submission.zip"), {"a.txt": "x"})
+    missing = archive + "/missing.xlsx"
+    code, result, _ = self.run_preflight([
+        {"path": archive, "kind": "file", "format": "zip"},
+        {"path": missing, "kind": "file"},
+    ])
+    self.assertEqual(code, 0)
+    self.assertFalse(self.ok(result))
+    self.assertEqual(
+        self.deliverable_status(result, archive, "zip_members"), "fail"
+    )
+    self.assertEqual(self.checks(result, missing), {})
+    fails = [row for row in result["checks"] if row["status"] == "fail"]
+    self.assertTrue(fails)
+    self.assertTrue(
+        all(row["path"] == archive for row in fails),
+        [row["path"] for row in fails],
+    )
+
+  def test_nested_plan_member_without_archive_is_warn_only(self) -> None:
+    archive = make_zip(self.p("out", "submission.zip"), {"a.txt": "x"})
+    member = archive + "/a.txt"
+    # Archive not in the manifest: nested path is skipped with a warn, not
+    # failed as a standalone file. task_started=0 avoids the workdir scan.
+    code, result, _ = self.run_preflight(
+        [{"path": member, "kind": "file"}], task_started=0.0
+    )
+    self.assertEqual(code, 0)
+    self.assertTrue(self.ok(result))
+    self.assertEqual(
+        self.checks(result, member).get("nested_archive_path"), "warn"
+    )
+    self.assertNotIn("exists", self.checks(result, member))
+    self.assertFalse(any(row["status"] == "fail" for row in result["checks"]))
+    # Same when neither the nested path nor the archive exists.
+    gone = archive + "/gone.xlsx"
+    code, result, _ = self.run_preflight(
+        [{"path": gone, "kind": "file"}], task_started=0.0
+    )
+    self.assertEqual(code, 0)
+    self.assertTrue(self.ok(result))
+    self.assertNotIn("exists", self.checks(result, gone))
+
+  def test_nested_instruction_path_checks_parent_member(self) -> None:
+    archive = make_zip(self.p("out", "submission.zip"), {"solution.py": "x"})
+    member = archive + "/solution.py"
+    # Archive is a deliverable; the nested instruction path becomes a member
+    # expectation on it (no instruction_path row for the member path).
+    code, result, _ = self.run_preflight(
+        [{"path": archive, "kind": "file", "format": "zip"}],
+        instruction_paths=[member],
+    )
+    self.assertEqual(code, 0)
+    self.assertTrue(self.ok(result))
+    self.assertEqual(
+        self.deliverable_status(result, archive, "zip_members"), "pass"
+    )
+    self.assertNotIn(member, [row["path"] for row in result["checks"]])
+    # Missing member: parent zip fails zip_members; no instruction_path
+    # failure on the nested path.
+    code, result, _ = self.run_preflight(
+        [{"path": archive, "kind": "file", "format": "zip"}],
+        instruction_paths=[archive + "/missing.py"],
+    )
+    self.assertFalse(self.ok(result))
+    self.assertEqual(
+        self.deliverable_status(result, archive, "zip_members"), "fail"
+    )
+    self.assertNotIn(
+        archive + "/missing.py", [row["path"] for row in result["checks"]]
+    )
+    self.assertFalse(
+        any(row["check"] == "instruction_path" for row in result["checks"])
+    )
+
+  def test_nested_instruction_path_without_archive_deliverable(self) -> None:
+    archive = make_zip(self.p("out", "submission.zip"), {"a.txt": "x"})
+    # Archive exists but is not a deliverable: the instruction archive path
+    # exists -> no failure, and no standalone check on the nested member path.
+    code, result, _ = self.run_preflight(
+        [], instruction_paths=[archive + "/a.txt"]
+    )
+    self.assertEqual(code, 0)
+    self.assertTrue(self.ok(result))
+    self.assertNotIn(
+        archive + "/a.txt", [row["path"] for row in result["checks"]]
+    )
+    # Archive missing: the archive path is reported as a missing
+    # deliverable-like instruction path, not the nested member path.
+    missing = os.path.join(self.work, "out", "absent.zip")
+    code, result, _ = self.run_preflight(
+        [], instruction_paths=[missing + "/a.txt"]
+    )
+    self.assertFalse(self.ok(result))
+    self.assertEqual(
+        self.checks(result, missing).get("instruction_path"), "fail"
+    )
+    self.assertNotIn(
+        missing + "/a.txt", [row["path"] for row in result["checks"]]
+    )
+
+  def test_office_zip_members_checked(self) -> None:
+    doc = docx(self.p("out", "report.docx"), "Hello requirement world")
+    code, result, _ = self.run_preflight([{
+        "path": doc, "kind": "file", "format": "docx",
+        "zip_members": ["word/document.xml"],
+    }])
+    self.assertEqual(code, 0)
+    self.assertTrue(self.ok(result))
+    self.assertEqual(
+        self.deliverable_status(result, doc, "zip_members"), "pass"
+    )
+    code, result, _ = self.run_preflight([{
+        "path": doc, "kind": "file", "format": "docx",
+        "zip_members": ["word/missing.xml"],
+    }])
+    self.assertFalse(self.ok(result))
+    self.assertEqual(
+        self.deliverable_status(result, doc, "zip_members"), "fail"
+    )
+    # A nested path under a docx folds into a member expectation too.
+    member = doc + "/word/document.xml"
+    code, result, _ = self.run_preflight([
+        {"path": doc, "kind": "file", "format": "docx"},
+        {"path": member, "kind": "file"},
+    ])
+    self.assertTrue(self.ok(result))
+    self.assertEqual(
+        self.deliverable_status(result, doc, "zip_members"), "pass"
+    )
+    self.assertEqual(self.checks(result, member), {})
+
+
 class OfficeTests(PreflightTestCase):
   """docx / xlsx / pptx validation."""
 

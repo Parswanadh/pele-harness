@@ -4,8 +4,10 @@ A PELE submission harness that runs **every task** through the same loop:
 
 1. **Plan + execute** — one worker conversation. The worker is asked to call
    `record_plan` after reading the task and its files (every deliverable's
-   path, format, required content, and how it will verify it), then executes
-   with full tools (shell, file read/write/edit, and the task's MCP apps).
+   path copied exactly from the task statement — including the task folder —
+   plus format, required content, and how it will verify it; archive members
+   go under `zip_members`, not as separate paths), then executes with full
+   tools (shell, file read/write/edit, and the task's MCP apps).
 2. **Deterministic preflight** — a stdlib-only checker (`preflight.py`) runs
    in the task container and validates every planned deliverable: existence,
    type (regular file, not a symlink), size, format, zip members, required
@@ -43,8 +45,8 @@ fallback) and logs the traceback to stderr.
 | `preflight.py` | Standalone stdlib-only deterministic checker. The harness copies it to `/tmp/ple_preflight.py` in the task container and runs `python3 /tmp/ple_preflight.py /tmp/ple_manifest.json`; it is also usable on the host. |
 | `taskbridge.py` | Serve-protocol implementation (verbatim from the sample submissions; do not fork). |
 | `submission.yaml` | Model declaration, build command, serve command, and `env` (owned outside this harness implementation; see config below). |
-| `tests/test_preflight.py` | 70 stdlib-only tests: valid/corrupt zip, docx/xlsx/pptx, pdf, ifc, py, json, csv, md placeholders, symlinks, missing files, 90/95 MiB limits, directory freshness, instruction paths, workdir-scan fallback, manifest errors, non-mutation. Proves corrupt inputs fail. |
-| `tests/test_budget.py` | 56 tests: effective budget math, wrap floors, phase thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, ablation switch parsing/plan gating/disabled-state note wording, worker nudge gating/scheduling/prompt text, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe, final message composition, `harness.py` re-exports. |
+| `tests/test_preflight.py` | 76 stdlib-only tests: valid/corrupt zip, docx/xlsx/pptx, pdf, ifc, py, json, csv, md placeholders, symlinks, missing files, 90/95 MiB limits, directory freshness, instruction paths, nested archive-member folding (zip and office), workdir-scan fallback, manifest errors, non-mutation. Proves corrupt inputs fail. |
+| `tests/test_budget.py` | 64 tests: effective budget math, wrap floors, phase thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, ablation switch parsing/plan gating/disabled-state note wording, worker nudge gating/scheduling/prompt text, archive-member flattening and instruction-path reconciliation, `record_plan` feedback notes, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe, final message composition, `harness.py` re-exports. |
 | `README.md` | This file. |
 
 Copied sample code keeps its Apache-2.0 header; the harness is Apache-2.0.
@@ -67,14 +69,50 @@ it:
 
 * **Plan deliverables**: relative paths resolve against `session.workdir`;
   `kind` is `dir` when the path ends in `/` or the format is a directory/folder
-  word, otherwise `file`. `required_terms` and `zip_members` pass through.
+  word (archive/office paths are always files), otherwise `file`.
+  `required_terms`, `zip_members`, `required_content` and `verification` pass
+  through.
+* **Archive members are flattened**: a plan path with an ancestor ending in
+  `.zip`, `.docx`, `.xlsx` or `.pptx` (e.g.
+  `/filesystem/output/submission.zip/lateral_schedule.xlsx`) is never a
+  standalone deliverable. If the archive is itself a plan deliverable, the
+  remainder is appended to its `zip_members` (deduped); if the archive is not
+  a deliverable, the nested entry is skipped. Either way the harness logs
+  `plan: flattened nested path <p> -> member of <archive>` (with a suffix when
+  the entry is skipped). When the plan lists only members and the task
+  statement names the archive, the archive path is added from the task
+  statement and the members attach to it.
+* **Instruction-path reconciliation**: the task statement's path is
+  authoritative. A plan deliverable whose basename matches a non-reference
+  task-statement path with the same basename (e.g. the plan says
+  `/filesystem/output/submission.zip` while the task says
+  `/filesystem/<task-folder>/output/submission.zip`) is moved to the
+  instruction path, keeping its format/required_content/verification fields
+  and attached members. The harness logs
+  `plan: reconciled <old> -> <new> (instruction path)`. When several
+  instruction paths share the basename, the chosen candidate is the one whose
+  parent directory exists (when visible to the harness process), then an
+  existing file, then the deepest task folder, then the longest shared
+  directory prefix, then instruction order. The preferred instruction path is
+  always present in the manifest; any other colliding candidate is not forced
+  in. If a basename matches only a reference-like input path, the plan path is
+  left unchanged.
+* **`record_plan` feedback**: the worker sees corrections immediately in the
+  tool result — `plan recorded; note: reconciled deliverable <old> to <new>`
+  (plus `flattened nested path …` / `added deliverable …` notes when
+  applicable). With no matching instruction path the answer stays the plain
+  `plan recorded`. The recorded plan (`Agent.plan`) is left raw; normalization
+  runs when the manifest is built.
 * **No plan (or a plan with no usable deliverables)**: absolute paths named in
   the task under the workdir or a known deliverable root (`/app/files/`,
   `/filesystem/`, `/app/output/`, `/app/tools/.apps_data/`) become deliverables
   when they have a deliverable-like extension; the known deliverable
   directories become directory deliverables. Reference/input/spec-like paths
   (`/app/data/...`, `/app/input/...`, `/app/spec/...`, `/tmp/...`, ...) are
-  only reported as instruction paths, never guessed to be deliverables.
+  only reported as instruction paths, never guessed to be deliverables. A
+  task-statement path nested under an archive (e.g. `out/submission.zip/x.py`)
+  is folded into its archive path: the archive becomes the instruction path
+  and fallback deliverable, with the remainder in its `zip_members`.
 * **Manifest-less fallback (in preflight)**: when the manifest has no
   deliverables and no instruction paths, preflight scans the workdir for
   regular files created/modified since `task_started` and checks up to 25 of
@@ -88,6 +126,13 @@ deliverable fails through its own `exists` check; a missing instruction path
 that is deliverable-like, under the workdir, and not reference-like fails as
 `instruction_path`; ambiguous/out-of-workdir/reference-like missing paths are
 warnings only. A missing path the plan lists never needs a second failure.
+
+The harness process cannot see the task container's `/filesystem`/`/app`
+filesystem, so reconciliation is basename-driven (the task statement is
+authoritative); the parent-exists/file-exists probes in candidate selection
+only help local runs/tests, while the deepest-task-folder rule decides in
+production. Paths are kept POSIX and relative paths resolve against
+`session.workdir`.
 
 ## Preflight checks (`preflight.py`)
 
@@ -104,9 +149,19 @@ deliverable, and never modifies a file.
 * **zip**: valid archive, non-empty, CRC `testzip()`, no absolute/`..`/
   backslash member paths, no duplicate or case-colliding names; optional
   `zip_members` (exact, `.../member`, or unique-basename match).
+* **nested archive-member paths** (`out/submission.zip/member.xlsx`, or the
+  same under a docx/xlsx/pptx) are folded into the archive before checking,
+  even if a manifest still contains them unflattened: when the archive is a
+  checked file deliverable the remainder becomes a `zip_members` expectation
+  on it and the nested path is never emitted as a standalone `exists` check;
+  when the archive is not a manifest deliverable the nested path is skipped
+  with a `nested_archive_path` **warning**, never a failure. Nested
+  instruction paths are folded the same way; the archive path itself is still
+  checked by the conservative instruction-path rule when it is missing.
 * **docx/xlsx/pptx**: valid zip plus `[Content_Types].xml` and
   `word/document.xml` / `xl/workbook.xml` + at least one sheet /
-  `ppt/presentation.xml`; `required_terms` are searched in extracted XML text.
+  `ppt/presentation.xml`; `required_terms` are searched in extracted XML text;
+  optional `zip_members` are checked as archive members like for zip.
 * **pdf**: `%PDF-` header and `%%EOF` in the last 1 KiB.
 * **ifc**: starts with `ISO-10303-21;`, contains `END-ISO-10303-21;`; a
   missing `IFCPROJECT` is a warning.
@@ -250,7 +305,9 @@ early and is reminded during long work phases:
 ## Tools and MCP
 
 * **Worker**: `bash`, `read_file` (optional 1-based `offset`/`limit`),
-  `write_file` (with `append`), `edit_file`, `record_plan`, plus the task's MCP
+  `write_file` (with `append`), `edit_file`, `record_plan` (returns
+  `plan recorded`, plus `; note: …` corrections when paths were reconciled to
+  the task statement or archive members flattened), plus the task's MCP
   tools.
 * **Verifier**: `bash`, `read_file`, plus read-only MCP tools (or
   `mcp_find`/`mcp_call` in catalog mode).
@@ -406,8 +463,8 @@ needed):
 
 ```bash
 python3 -m py_compile serve.py preflight.py harness.py tests/test_preflight.py tests/test_budget.py
-python3 tests/test_preflight.py     # 70 tests, ~10 s (includes 90/96 MiB fixtures)
-python3 tests/test_budget.py        # 56 tests, <1 s
+python3 tests/test_preflight.py     # 76 tests, ~10 s (includes 90/96 MiB fixtures)
+python3 tests/test_budget.py        # 64 tests, <1 s
 ```
 
 The preflight tests build fixtures in a temp directory and run the real
@@ -415,7 +472,8 @@ The preflight tests build fixtures in a temp directory and run the real
 container. Every corrupt-format fixture asserts a `fail` status and
 `ok is False`; valid fixtures assert `pass`; placeholder and oversized files
 assert warnings; symlinks, missing files, directory freshness, instruction
-paths, the workdir-scan fallback, manifest errors, and non-mutation are covered.
+paths, nested archive-member folding (zip and office), the workdir-scan
+fallback, manifest errors, and non-mutation are covered.
 
 Host-side end-to-end checks (outside the entry) used during development:
 `tools/mock_evaluator.py` / `tools/host_smoke.sh` from the workspace start
@@ -456,6 +514,15 @@ smoke/MCP/cancel stages in Docker.
 * **Plan drift**: the manifest is built after the worker's first run from the
   last `record_plan`; a plan change during repair does not rebuild the manifest
   (the verifier still checks the task as written).
+* **Path reconciliation is basename-driven**: because the harness process
+  cannot stat the task container, a plan deliverable is reconciled whenever its
+  basename matches a non-reference task-statement path, regardless of whether
+  the plan path happens to exist. If the task names two same-basename paths
+  and the plan names a third, only the preferred candidate is used/added
+  (existing parent, existing file, deepest task folder, shared prefix,
+  instruction order); other colliding candidates are left to the instruction
+  path rule. Reference-like paths (`/input/`, `/data/`, `/tmp/`, …) are never
+  reconciliation targets.
 * **Tiny budgets**: with `B < ~100 s` the `0.28·B` wrap threshold falls below
   the 30 s hard stop, so ordinary work stops at the hard stop and the worker
   may finish without a summary; the final message then falls back to the plan

@@ -416,8 +416,11 @@ PLAN_TOOL_NOTE = " and record_plan"
 PLAN_NOTE = (
     "- After reading the task and the files it points to, call record_plan with"
     " every deliverable's exact path and format, what it must contain, and how"
-    " you will verify it. Then execute; if the files show the plan is wrong,"
-    " call record_plan again to correct it.\n"
+    " you will verify it. Copy deliverable paths EXACTLY from the task"
+    " statement (including the task folder); a zip's members are not separate"
+    " deliverable paths — record the archive path and list members under"
+    " zip_members. Then execute; if the files show the plan is wrong, call"
+    " record_plan again to correct it.\n"
 )
 
 WORKER_SYSTEM = """You are an expert engineer working on a task in a Linux container. Your tools act inside it: \
@@ -451,6 +454,7 @@ given below.{mcp}
 
 Do not trust the summary. Open every deliverable yourself and check it against the task as written:
 - Check the path, the format, every part the task asks for, and any stated list, value or count.
+- If a plan path and the task statement disagree, treat the task statement's path as authoritative.
 - Recompute the key numbers yourself with code (python3 via bash); check units and hard constraints.
 - Check every requirement and acceptance check the task states.
 - For tasks with apps, inspect the app state the task requires (mailbox, tracker, work package, document, ...) with \
@@ -607,8 +611,11 @@ RECORD_PLAN_TOOL = {
         "description": (
             "Record the structured plan for this task. Call it after reading"
             " the task and its files, before executing: list every deliverable"
-            " with its exact path, format, required content and how you will"
-            " verify it. It does not touch the filesystem."
+            " with its exact path copied from the task statement (including"
+            " the task folder), format, required content and how you will"
+            " verify it. A zip's members are not separate deliverables: record"
+            " the archive path and list members under zip_members. It does not"
+            " touch the filesystem."
         ),
         "parameters": {
             "type": "object",
@@ -647,7 +654,9 @@ RECORD_PLAN_TOOL = {
                                 " deliverable."
                             ),
                             "zip_members": _string_list(
-                                "For zip deliverables: expected member paths."
+                                "For archive deliverables (zip/docx/xlsx/pptx):"
+                                " expected member paths inside the archive,"
+                                " not separate deliverables."
                             ),
                         },
                         "required": ["path", "format"],
@@ -2486,12 +2495,28 @@ class Agent:
     if not isinstance(plan, dict):
       return "error: record_plan expects an object with a deliverables list"
     self.plan = plan
+    # Dry-run the same normalization the manifest will use so the worker is
+    # told right away when its paths were corrected (reconciled to a task
+    # statement path, or archive members flattened onto an archive). Plans
+    # with no instruction paths keep the plain "plan recorded" answer.
+    workdir = self.session.workdir or "/"
+    instruction_paths, _fallback = instruction_manifest_paths(
+        self.session.instruction or "", workdir
+    )
+    _entries, notes = normalize_plan_deliverables(
+        plan, workdir, instruction_paths
+    )
     try:
       summary = json.dumps(plan, ensure_ascii=False)
     except (TypeError, ValueError):
       summary = repr(plan)
     await self.session.log(f"{self.role}: plan recorded: {clip(summary, 1000)}")
-    return "plan recorded"
+    feedback = "".join(
+        f"; note: {text}"
+        for text in (format_record_plan_note(note) for note in notes)
+        if text
+    )
+    return "plan recorded" + feedback
 
   def path(self, path: str) -> str:
     """Resolves `path` relative to `self.session.workdir` if not absolute.
@@ -2781,6 +2806,34 @@ DELIVERABLE_EXTS = frozenset({
     ".step", ".stp", ".stl", ".obj", ".dxf", ".dwg", ".sql", ".js", ".ts",
     ".c", ".cpp", ".h", ".sh", ".png", ".jpg", ".jpeg", ".svg", ".ipynb",
 })
+# Archive/office extensions whose path may be followed by member segments in
+# a plan or task statement (e.g. `out/submission.zip/member.xlsx`). A nested
+# path like that is a member of the archive, never a standalone deliverable.
+ARCHIVE_MEMBER_EXTS = frozenset({".zip", ".docx", ".xlsx", ".pptx"})
+
+
+def split_archive_member(path: str) -> tuple[str, str] | None:
+  """Splits `<archive>/<member>` when an ancestor is an archive/office file.
+
+  Args:
+    path: POSIX path, absolute or relative.
+
+  Returns:
+    `(archive_path, member_path)` for the first path segment (other than the
+    last) whose extension is in `ARCHIVE_MEMBER_EXTS`, else None. The member
+    may itself contain slashes.
+  """
+  if not path:
+    return None
+  leading = "/" if path.startswith("/") else ""
+  parts = [part for part in path.split("/") if part]
+  for index in range(len(parts) - 1):
+    if posixpath.splitext(parts[index])[1].lower() in ARCHIVE_MEMBER_EXTS:
+      archive = leading + "/".join(parts[: index + 1])
+      member = "/".join(parts[index + 1:])
+      if archive and member:
+        return archive, member
+  return None
 DIR_FORMATS = frozenset({"dir", "directory", "folder", "files"})
 REFERENCE_MARKERS = (
     "/input/", "/inputs/", "/reference/", "/references/", "/spec/",
@@ -2856,16 +2909,157 @@ def clean_string_list(value: Any) -> list[str]:
   ]
 
 
-def plan_deliverables(plan: Any, workdir: str) -> list[dict[str, Any]]:
-  """Normalizes the deliverables from a recorded plan into manifest entries."""
-  out: list[dict[str, Any]] = []
+def _plan_extra_fields(item: dict[str, Any], entry: dict[str, Any]) -> None:
+  """Copies plan provenance fields (required_content, verification) through."""
+  content = item.get("required_content")
+  if isinstance(content, str) and content.strip():
+    entry["required_content"] = content.strip()
+  elif isinstance(content, list):
+    cleaned = clean_string_list(content)
+    if cleaned:
+      entry["required_content"] = cleaned
+  verification = item.get("verification")
+  if isinstance(verification, str) and verification.strip():
+    entry["verification"] = verification.strip()
+  elif isinstance(verification, list):
+    cleaned = clean_string_list(verification)
+    if cleaned:
+      entry["verification"] = cleaned
+
+
+def _merge_plan_entries(target: dict[str, Any], extra: dict[str, Any]) -> None:
+  """Merges a duplicate plan entry into `target` without losing fields."""
+  for field in ("zip_members", "required_terms"):
+    values = extra.get(field)
+    if isinstance(values, list):
+      have = target.setdefault(field, [])
+      for value in values:
+        if value not in have:
+          have.append(value)
+  for field in ("format", "verification"):
+    if not target.get(field) and extra.get(field):
+      target[field] = extra[field]
+  if "required_content" not in target and extra.get("required_content"):
+    target["required_content"] = extra["required_content"]
+
+
+def _instruction_candidates(
+    instruction_paths: list[str] | None, workdir: str
+) -> list[str]:
+  """Returns non-reference, deliverable-like instruction paths for matching."""
+  out: list[str] = []
+  for raw in instruction_paths or []:
+    if not isinstance(raw, str) or not raw.strip():
+      continue
+    path = resolve_work_path(workdir, raw)
+    if not path or path in out:
+      continue
+    if reference_like(path, workdir):
+      continue
+    # A nested archive member is not a standalone path candidate.
+    if split_archive_member(path) is not None:
+      continue
+    ext = posixpath.splitext(path)[1].lower()
+    if path not in DIRECTORY_ROOTS and ext not in DELIVERABLE_EXTS:
+      continue
+    out.append(path)
+  return out
+
+
+def choose_instruction_path(
+    old: str, candidates: list[str]
+) -> str | None:
+  """Picks the instruction path to reconcile `old` to (same basename).
+
+  Preference order, highest first:
+    1. the candidate whose parent directory exists (when the harness process
+       can see it; useful in local runs/tests, always false for the task
+       container's `/filesystem` paths);
+    2. the candidate file itself existing;
+    3. the deepest parent folder (the real task folder adds path segments, so
+       a shallow `/filesystem/output/...` typo loses to
+       `/filesystem/<task>/output/...`);
+    4. the longest shared directory prefix with `old`;
+    5. instruction order.
+
+  Args:
+    old: Original plan deliverable path.
+    candidates: Instruction paths sharing `old`'s basename.
+
+  Returns:
+    The chosen candidate, or None when `candidates` is empty.
+  """
+  if not candidates:
+    return None
+  old_dir = posixpath.dirname(old)
+
+  def score(item: tuple[int, str]) -> tuple[int, int, int, int, int]:
+    index, candidate = item
+    parent = posixpath.dirname(candidate)
+    depth = len([part for part in parent.split("/") if part])
+    shared = 0
+    for left, right in zip(old_dir.split("/"), parent.split("/")):
+      if left != right:
+        break
+      shared += 1
+    return (
+        1 if os.path.isdir(parent) else 0,
+        1 if os.path.exists(candidate) else 0,
+        depth,
+        shared,
+        -index,
+    )
+
+  return max(enumerate(candidates), key=score)[1]
+
+
+def normalize_plan_deliverables(
+    plan: Any,
+    workdir: str,
+    instruction_paths: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+  """Normalizes plan deliverables: flatten archive members, reconcile paths.
+
+  Two generic corrections run before preflight sees the plan:
+
+  1. Archive members: a plan entry whose path has an ancestor ending in a
+     common archive/office extension (e.g. `out/submission.zip/member.xlsx`)
+     is never a standalone deliverable. Its remainder is attached to the
+     archive's `zip_members` when the archive is itself a deliverable;
+     otherwise the nested entry is skipped. Either way a `flattened` note is
+     emitted (`plan: flattened nested path <p> -> member of <archive>`).
+  2. Instruction reconciliation: a plan deliverable whose basename matches a
+     task-statement path (e.g. wrong task folder but the same
+     `submission.zip`) is moved to the instruction path, because the task
+     statement is authoritative. Format/required_content/verification and
+     attached members are kept. When basenames collide among instruction
+     paths, `choose_instruction_path` picks the candidate whose parent exists
+     or the deepest task folder. The preferred instruction path is always
+     present in the manifest: if the plan only listed archive members, the
+     archive path itself is added from the task statement (`added` note).
+
+  Args:
+    plan: Recorded plan dictionary.
+    workdir: Task workdir for resolving relative plan paths.
+    instruction_paths: Paths extracted from the task statement, if any.
+
+  Returns:
+    `(entries, notes)`; notes are structured dicts in plan order: reconciled
+    notes first, then flattened, then added-instruction-path notes.
+  """
   if not isinstance(plan, dict):
-    return out
+    return [], []
   items = plan.get("deliverables")
   if not isinstance(items, list):
-    return out
-  seen: set[tuple[str, str]] = set()
-  for item in items:
+    return [], []
+  candidates = _instruction_candidates(instruction_paths, workdir)
+  by_basename: dict[str, list[str]] = {}
+  for candidate in candidates:
+    by_basename.setdefault(posixpath.basename(candidate), []).append(candidate)
+
+  raw_entries: list[dict[str, Any]] = []
+  nested: list[dict[str, Any]] = []
+  for position, item in enumerate(items):
     if isinstance(item, str):
       item = {"path": item}
     if not isinstance(item, dict):
@@ -2882,10 +3076,20 @@ def plan_deliverables(plan: Any, workdir: str) -> list[dict[str, Any]]:
         if raw.endswith("/") or fmt in DIR_FORMATS or fmt.startswith("dir")
         else "file"
     )
-    key = (path, kind)
-    if key in seen:
+    ext = posixpath.splitext(path)[1].lower()
+    if ext in ARCHIVE_MEMBER_EXTS:
+      # An archive/office path is a file even if typed with a trailing slash.
+      kind = "file"
+    split = split_archive_member(path)
+    if split is not None:
+      archive, member = split
+      nested.append({
+          "position": position,
+          "path": path,
+          "archive": archive,
+          "member": member,
+      })
       continue
-    seen.add(key)
     entry: dict[str, Any] = {"path": path, "kind": kind}
     if fmt:
       entry["format"] = fmt
@@ -2895,8 +3099,156 @@ def plan_deliverables(plan: Any, workdir: str) -> list[dict[str, Any]]:
     members = clean_string_list(item.get("zip_members"))
     if members:
       entry["zip_members"] = members
-    out.append(entry)
-  return out
+    _plan_extra_fields(item, entry)
+    raw_entries.append({"position": position, "entry": entry, "path": path})
+
+  # Basenames that belong to the plan (non-nested deliverables plus the
+  # archive paths of flattened members). Used to ensure the preferred
+  # instruction path is present in the manifest.
+  originals: dict[str, str] = {}
+  for row in raw_entries:
+    originals.setdefault(posixpath.basename(row["path"]), row["path"])
+  for item in nested:
+    originals.setdefault(posixpath.basename(item["archive"]), item["archive"])
+
+  # 1. Reconcile each deliverable against instruction paths with its basename.
+  reconciled_events: list[tuple[int, dict[str, Any]]] = []
+  entries: list[dict[str, Any]] = []
+  index_by_path: dict[str, dict[str, Any]] = {}
+  for row in raw_entries:
+    entry = row["entry"]
+    old = entry["path"]
+    matches = by_basename.get(posixpath.basename(old), [])
+    chosen = choose_instruction_path(old, matches) if matches else None
+    if chosen and chosen != old:
+      entry["path"] = chosen
+      reconciled_events.append((
+          row["position"],
+          {"kind": "reconciled", "old": old, "new": chosen},
+      ))
+    existing = index_by_path.get(entry["path"])
+    if existing is not None:
+      _merge_plan_entries(existing, entry)
+      continue
+    entries.append(entry)
+    index_by_path[entry["path"]] = entry
+
+  # 2. Preferred instruction path per plan basename: add it when missing
+  # (e.g. the plan listed only archive members, or an entry was deduped).
+  added_events: list[tuple[int, dict[str, Any]]] = []
+  next_position = len(items)
+  for base, old in originals.items():
+    matches = by_basename.get(base, [])
+    if not matches:
+      continue
+    preferred = choose_instruction_path(old, matches)
+    if not preferred or preferred in index_by_path:
+      continue
+    added: dict[str, Any] = {"path": preferred, "kind": "file"}
+    ext = posixpath.splitext(preferred)[1].lower()
+    if ext in DELIVERABLE_EXTS:
+      added["format"] = ext.lstrip(".")
+    entries.append(added)
+    index_by_path[preferred] = added
+    added_events.append((
+        next_position,
+        {
+            "kind": "added_instruction_path",
+            "path": preferred,
+            "matched": old,
+        },
+    ))
+    next_position += 1
+
+  # 3. Flatten nested archive-member paths onto their archive deliverable.
+  flattened_events: list[tuple[int, dict[str, Any]]] = []
+  for item in nested:
+    archive_old = item["archive"]
+    archive_final = archive_old
+    matches = by_basename.get(posixpath.basename(archive_old), [])
+    if matches:
+      preferred = choose_instruction_path(archive_old, matches)
+      if preferred:
+        archive_final = preferred
+    target = index_by_path.get(archive_final)
+    attached = False
+    if target is not None and target.get("kind") != "dir":
+      members = target.setdefault("zip_members", [])
+      if item["member"] not in members:
+        members.append(item["member"])
+      attached = True
+    flattened_events.append((
+        item["position"],
+        {
+            "kind": "flattened",
+            "path": item["path"],
+            "archive": target["path"] if target is not None else archive_final,
+            "attached": attached,
+        },
+    ))
+
+  notes = [note for _, note in sorted(reconciled_events, key=lambda p: p[0])]
+  notes += [note for _, note in sorted(flattened_events, key=lambda p: p[0])]
+  notes += [note for _, note in sorted(added_events, key=lambda p: p[0])]
+  return entries, notes
+
+
+def plan_deliverables(
+    plan: Any,
+    workdir: str,
+    instruction_paths: list[str] | None = None,
+) -> list[dict[str, Any]]:
+  """Normalizes the deliverables from a recorded plan into manifest entries.
+
+  Thin wrapper over `normalize_plan_deliverables` (flattening is always on;
+  reconciliation runs when instruction paths are supplied).
+  """
+  entries, _notes = normalize_plan_deliverables(
+      plan, workdir, instruction_paths
+  )
+  return entries
+
+
+def format_plan_note(note: dict[str, Any]) -> str:
+  """Formats a normalization note for harness log lines (`plan: ...`)."""
+  kind = note.get("kind")
+  if kind == "flattened":
+    text = (
+        f"flattened nested path {note.get('path')} ->"
+        f" member of {note.get('archive')}"
+    )
+    if note.get("attached") is False:
+      text += " (archive is not a deliverable; nested entry skipped)"
+    return text
+  if kind == "reconciled":
+    return f"reconciled {note.get('old')} -> {note.get('new')} (instruction path)"
+  if kind == "added_instruction_path":
+    return (
+        f"added instruction path {note.get('path')}"
+        f" (basename matches {note.get('matched')})"
+    )
+  return ""
+
+
+def format_record_plan_note(note: dict[str, Any]) -> str:
+  """Formats a normalization note for the `record_plan` tool result."""
+  kind = note.get("kind")
+  if kind == "reconciled":
+    return f"reconciled deliverable {note.get('old')} to {note.get('new')}"
+  if kind == "flattened":
+    text = (
+        f"flattened nested path {note.get('path')} ->"
+        f" member of {note.get('archive')}"
+    )
+    if note.get("attached") is False:
+      text += " (archive is not in the plan; record the archive path as the deliverable)"
+    return text
+  if kind == "added_instruction_path":
+    return (
+        f"added deliverable {note.get('path')} from the task statement"
+        f" (basename matches {note.get('matched')})"
+    )
+  return ""
 
 
 def instruction_manifest_paths(
@@ -2908,15 +3260,38 @@ def instruction_manifest_paths(
   deliverable-like absolute paths under the workdir or known deliverable roots
   become file entries; the known deliverable directories become directory
   entries. Reference/input/spec-like paths are reported as instruction paths
-  (warn if missing) but never guessed to be deliverables.
+  (warn if missing) but never guessed to be deliverables. A path nested under
+  an archive/office file (e.g. `out/submission.zip/member.xlsx`) is folded
+  into its archive path: the archive is the instruction path and fallback
+  deliverable, and the remainder is listed in its `zip_members`.
   """
   instruction_paths: list[str] = []
   deliverables: list[dict[str, Any]] = []
   seen_dirs: set[str] = set()
   seen_files: set[str] = set()
+  by_path: dict[str, dict[str, Any]] = {}
+  archive_members: dict[str, list[str]] = {}
+  archive_order: list[str] = []
   for raw in extract_absolute_paths(instruction):
     path = resolve_work_path(workdir, raw)
-    if not path or not allowed_path_root(path, workdir):
+    if not path:
+      continue
+    split = split_archive_member(path)
+    if split is not None:
+      archive, member = split
+      if not allowed_path_root(archive, workdir):
+        continue
+      if archive not in instruction_paths:
+        instruction_paths.append(archive)
+      if reference_like(archive, workdir):
+        continue
+      if archive not in archive_members:
+        archive_members[archive] = []
+        archive_order.append(archive)
+      if member not in archive_members[archive]:
+        archive_members[archive].append(member)
+      continue
+    if not allowed_path_root(path, workdir):
       continue
     ext = posixpath.splitext(path)[1].lower()
     is_dir = path in DIRECTORY_ROOTS
@@ -2929,31 +3304,101 @@ def instruction_manifest_paths(
     if is_dir:
       if path not in seen_dirs:
         seen_dirs.add(path)
-        deliverables.append({"path": path, "kind": "dir"})
+        entry: dict[str, Any] = {"path": path, "kind": "dir"}
+        deliverables.append(entry)
+        by_path[path] = entry
     elif path not in seen_files:
       seen_files.add(path)
-      deliverables.append({"path": path, "kind": "file"})
+      entry = {"path": path, "kind": "file"}
+      deliverables.append(entry)
+      by_path[path] = entry
+  # Attach folded archive members to the archive fallback deliverable,
+  # creating the archive entry when the task names only member paths.
+  for archive in archive_order:
+    entry = by_path.get(archive)
+    if entry is None:
+      entry = {"path": archive, "kind": "file"}
+      deliverables.append(entry)
+      by_path[archive] = entry
+      seen_files.add(archive)
+    members = archive_members.get(archive) or []
+    if members:
+      have = entry.setdefault("zip_members", [])
+      for member in members:
+        if member not in have:
+          have.append(member)
   return instruction_paths, deliverables
 
 
 def build_manifest(
-    session: taskbridge.Session, plan: Any, task_started: float
+    session: taskbridge.Session,
+    plan: Any,
+    task_started: float,
+    notes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-  """Builds the preflight manifest from the plan, with instruction fallback."""
+  """Builds the preflight manifest from the plan, with instruction fallback.
+
+  Plan deliverables are normalized first (archive members flattened, paths
+  reconciled against task-statement paths), then the instruction fallback is
+  used only when the plan produced no deliverables. Normalization notes are
+  appended to `notes` when provided so the caller can log them as `plan: ...`.
+
+  Args:
+    session: Active task session.
+    plan: Recorded plan (or None).
+    task_started: Epoch seconds when the task started.
+    notes: Optional list collecting structured normalization notes.
+
+  Returns:
+    Manifest dictionary with workdir, task_started, deliverables,
+    instruction_paths.
+  """
   workdir = session.workdir or "/"
   instruction = session.instruction or ""
   instruction_paths, fallback = instruction_manifest_paths(
       instruction, workdir
   )
-  deliverables = plan_deliverables(plan, workdir)
+  deliverables, plan_notes = normalize_plan_deliverables(
+      plan, workdir, instruction_paths
+  )
   if not deliverables:
     deliverables = fallback
+    _attach_members_to_fallback(deliverables, plan_notes)
+  if notes is not None:
+    notes.extend(plan_notes)
   return {
       "workdir": workdir,
       "task_started": task_started,
       "deliverables": deliverables,
       "instruction_paths": instruction_paths,
   }
+
+
+def _attach_members_to_fallback(
+    deliverables: list[dict[str, Any]], notes: list[dict[str, Any]]
+) -> None:
+  """Attaches flattened members to instruction-fallback archive entries."""
+  if not deliverables or not notes:
+    return
+  by_path = {entry["path"]: entry for entry in deliverables}
+  by_basename: dict[str, list[dict[str, Any]]] = {}
+  for entry in deliverables:
+    by_basename.setdefault(posixpath.basename(entry["path"]), []).append(entry)
+  for note in notes:
+    if note.get("kind") != "flattened" or note.get("attached"):
+      continue
+    archive = note.get("archive")
+    target = by_path.get(archive)
+    if target is None:
+      matches = by_basename.get(posixpath.basename(str(archive)), [])
+      target = matches[0] if len(matches) == 1 else None
+    if target is None or target.get("kind") == "dir":
+      continue
+    members = target.setdefault("zip_members", [])
+    if note.get("member") not in members:
+      members.append(note.get("member"))
+    note["archive"] = target["path"]
+    note["attached"] = True
 
 
 # ===========================================================================
@@ -3879,10 +4324,12 @@ async def run_task(
   summary = (summary or "").strip() or (session.final_message or "").strip()
   mcp_pool = worker.mcp_pool
   plan = worker.plan
-  manifest = build_manifest(session, plan, task_started)
+  plan_notes: list[dict[str, Any]] = []
+  manifest = build_manifest(session, plan, task_started, notes=plan_notes)
   plan_source = (
       "plan"
-      if plan_deliverables(plan, manifest["workdir"])
+      if plan_deliverables(plan, manifest["workdir"],
+                           manifest["instruction_paths"])
       else ("instruction-fallback" if manifest["deliverables"] else "none")
   )
   listed = ", ".join(
@@ -3897,6 +4344,10 @@ async def run_task(
       + f"; elapsed={int(budget.elapsed())}s"
       f" left={int(max(0.0, budget.remaining()))}s",
   )
+  for note in plan_notes:
+    note_text = format_plan_note(note)
+    if note_text:
+      await safe_log(session, f"plan: {note_text}")
 
   # --- Preflight / verify / repair loop (max 2 rounds).
   rounds: list[dict[str, Any]] = []
