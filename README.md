@@ -1,101 +1,367 @@
-# custom-openai: full-featured custom harness on the OpenAI API
+# pele-harness: plan → execute → preflight → verify → repair
 
-The most complete reference harness in this repository. It talks to the model via the OpenAI Chat Completions API (the Responses API for OpenAI's GPT-6 models) using `MODEL_BASE_URL`, `MODEL_API_KEY`, and `MODEL_NAME`, so the exact same code runs against any `google-cloud/<id>` model (by default `google-cloud/gpt-oss-120b`) and, for local runs, against OpenAI or a model you serve ([`local-model`](../local-model/) uses `serve.py` unchanged). For a stripped-down version of the core loop in under 250 lines, see [`minimal`](../minimal/).
+A PELE submission harness that runs **every task** through the same loop:
+
+1. **Plan + execute** — one worker conversation. The worker is asked to call
+   `record_plan` after reading the task and its files (every deliverable's
+   path, format, required content, and how it will verify it), then executes
+   with full tools (shell, file read/write/edit, and the task's MCP apps).
+2. **Deterministic preflight** — a stdlib-only checker (`preflight.py`) runs
+   in the task container and validates every planned deliverable: existence,
+   type (regular file, not a symlink), size, format, zip members, required
+   terms, directory freshness, placeholder markers, and missing paths named in
+   the task.
+3. **Independent verification** — a *fresh, read-only* verifier conversation
+   gets the task, the plan, the worker's summary, the preflight report, the
+   deliverable listing, and (on re-checks) the previous gap ledger. It opens
+   every deliverable itself, recomputes key numbers with code, checks the
+   task's stated checks, inspects app state through read-only MCP tools, and
+   replies `PASS` or a numbered list of gaps with requirement, evidence and a
+   concrete fix. It never sees the worker's reasoning or chain of thought.
+4. **Repair** — the gap list is appended to the worker's conversation and the
+   worker fixes every gap; the worker's latest summary is kept as the final
+   message.
+5. **Re-verify** — after a repair, a fresh verifier re-checks the previous
+   gaps against the current files/app state (and looks for regressions). At
+   most **two repair rounds** run. A final fresh re-check is attempted after
+   the last repair when the budget allows.
+
+The final message is the worker's latest non-empty summary plus a short,
+honest `[verification] ...` note (preflight counts, each verifier round's
+outcome, unresolved gaps, time). If the worker's summary is empty, the harness
+composes one from the plan and the deliverables found. The verifier's text is
+never reused as the final message. `solve()` never lets a harness exception
+crash a graded task: it returns the best available summary (or a composed
+fallback) and logs the traceback to stderr.
+
+## Files
 
 | File | Purpose |
 |---|---|
-| `serve.py` | Agent loop, container and MCP tools, context compaction, and deadline management |
-| `taskbridge.py` | Serve protocol implementation (shared across Python samples) |
-| `requirements.txt` | Pinned `openai` and `websockets` dependencies |
-| `submission.yaml` | Model declaration, build command, and server startup command |
+| `serve.py` | Harness implementation and serve entry (`taskbridge.run(solve)`): worker/verifier loop, streaming, retries, compaction, MCP discovery and role filtering, budget scheduler, preflight bridge, gap parsing/merging, repair rounds, final message. |
+| `harness.py` | Public orchestration module at the repo root required by the Stage-1 layout. It re-exports `solve`, `run_task`, `Agent`, `Budget`, `role_model`, and the manifest/gap/final helpers from `serve.py`, and can also be run directly (`python harness.py`). |
+| `preflight.py` | Standalone stdlib-only deterministic checker. The harness copies it to `/tmp/ple_preflight.py` in the task container and runs `python3 /tmp/ple_preflight.py /tmp/ple_manifest.json`; it is also usable on the host. |
+| `taskbridge.py` | Serve-protocol implementation (verbatim from the sample submissions; do not fork). |
+| `submission.yaml` | Model declaration, build command, serve command, and `env` (owned outside this harness implementation; see config below). |
+| `tests/test_preflight.py` | 70 stdlib-only tests: valid/corrupt zip, docx/xlsx/pptx, pdf, ifc, py, json, csv, md placeholders, symlinks, missing files, 90/95 MiB limits, directory freshness, instruction paths, workdir-scan fallback, manifest errors, non-mutation. Proves corrupt inputs fail. |
+| `tests/test_budget.py` | 41 tests: effective budget math, wrap floors, phase thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe, final message composition, `harness.py` re-exports. |
+| `README.md` | This file. |
 
-## How it works
+Copied sample code keeps its Apache-2.0 header; the harness is Apache-2.0.
 
-### Tools and MCP discovery
-The model gets four core tools that execute inside the task container: `bash`,
-`read_file`, `write_file` (with `append` support for large files), and
-`edit_file` (exact string replacement).
+## Plan and deliverable manifest
 
-When a task provides MCP servers (documents, spreadsheets, email, CAD, etc.),
-small catalogs (up to 128 total tools and under 40,000 characters of schema
-JSON) are exposed directly as function tools. When the catalog is larger, the
-prompt lists the available MCP servers and provides `mcp_find` and `mcp_call`
-tools so the model can search and invoke them on demand without bloating every
-prompt.
+`record_plan` is a worker-only tool that does not touch the filesystem. Its
+schema is:
 
-### GPT-6 on the Responses API
-In a local run on `openai/<model>`, OpenAI's GPT-6 models (such as
-`gpt-6-astra`) reject requests that combine function tools with
-`reasoning_effort` on `/v1/chat/completions`, so `serve.py` calls them through
-the Responses API at `max` effort (and automatically falls back to the Responses
-API if any other model returns that `400`). The harness keeps its internal
-message history in Chat Completions format and converts it on each call, passing
-`store: false` and round-tripping output items (including encrypted reasoning
-items) across turns. All other models, including `local-model`, use Chat
-Completions.
-
-### Streaming and deadline handling
-Every model call is streamed. Tool calls execute and return results along with
-the remaining time from `limits.agent_timeout_sec`. If a response is truncated
-at the token limit or empty, the harness prompts the model to continue and
-stitches truncated replies together.
-
-`serve.py` caps every `bash` command's timeout so it ends before the wrap-up
-window. Three minutes before the task deadline, it interrupts any in-flight
-stream and asks the model for its final summary. If time runs out before the summary finishes,
-whatever text has streamed so far is sent as `final_message`.
-
-### Retries and context compaction
-Assistant messages preserve provider-specific fields (such as Gemini thought
-signatures and Claude signed thinking blocks), and Claude calls mark the system
-prompt and newest message with `cache_control` for prompt caching. Timeouts,
-`429` rate limits, `5xx` errors, dropped connections, mid-stream errors, and
-streams that end without a finish reason are retried up to five times with
-backoff (`RETRY_WAITS`, 5 seconds to 2 minutes, stopping before the wrap-up
-window) without adding failed partial responses to the conversation. If an
-endpoint rejects `max_completion_tokens`, the harness falls back to `max_tokens`
-or lowers the requested limit automatically.
-
-To keep long runs within the context window, large tool outputs are head/tail
-truncated immediately. Once the prompt exceeds `COMPACT_AT_TOKENS` (or if the
-endpoint returns a context-length error), the harness first trims older tool
-outputs that the model has already seen. If the conversation is still too large,
-it asks the model to summarize older turns into concise notes while preserving
-Claude's signed thinking blocks on the recent turns kept in history.
-
-## Configuring the model
-
-```yaml
-model_api: google-cloud/gpt-oss-120b
+```json
+{"deliverables": [{"path": "files/model.ifc", "format": "ifc",
+                   "required_content": ["..."], "verification": ["..."],
+                   "required_terms": ["IFCWALL"], "zip_members": ["..."]}],
+ "approach": "string", "constraints": ["..."], "risks": ["..."]}
 ```
 
-A `google-cloud/<id>` entry contains no API key; the harness reads the key from
-environment variables. To switch models, set `model_api` to another
-`google-cloud/<id>` model. For a local run on your own OpenAI key, set
-`model_api: openai/<model>` and put `OPENAI_API_KEY` in your environment or
-`--env-file`; such an entry is not accepted for submission
-([`docs/models.md`](../../docs/models.md#your-own-model-local-runs-only)).
+The last plan the worker records is stored in memory (`Agent.plan`) — never
+written to `/app` or the task container. The preflight manifest is built from
+it:
 
-Optional settings under `env:` in `submission.yaml`:
+* **Plan deliverables**: relative paths resolve against `session.workdir`;
+  `kind` is `dir` when the path ends in `/` or the format is a directory/folder
+  word, otherwise `file`. `required_terms` and `zip_members` pass through.
+* **No plan (or a plan with no usable deliverables)**: absolute paths named in
+  the task under the workdir or a known deliverable root (`/app/files/`,
+  `/filesystem/`, `/app/output/`, `/app/tools/.apps_data/`) become deliverables
+  when they have a deliverable-like extension; the known deliverable
+  directories become directory deliverables. Reference/input/spec-like paths
+  (`/app/data/...`, `/app/input/...`, `/app/spec/...`, `/tmp/...`, ...) are
+  only reported as instruction paths, never guessed to be deliverables.
+* **Manifest-less fallback (in preflight)**: when the manifest has no
+  deliverables and no instruction paths, preflight scans the workdir for
+  regular files created/modified since `task_started` and checks up to 25 of
+  them. No new files means no checks, so a no-op task ("do not create any
+  files") is not turned into a failure, while a simple "write hello.txt" task
+  still gets deterministic exists/size/format checks even if the worker never
+  called `record_plan`.
 
-| Variable | Default | Description |
+Instruction paths are handled conservatively in preflight: a missing planned
+deliverable fails through its own `exists` check; a missing instruction path
+that is deliverable-like, under the workdir, and not reference-like fails as
+`instruction_path`; ambiguous/out-of-workdir/reference-like missing paths are
+warnings only. A missing path the plan lists never needs a second failure.
+
+## Preflight checks (`preflight.py`)
+
+CLI: `python3 preflight.py MANIFEST.json`, manifest
+`{workdir, task_started, deliverables, instruction_paths}`. Inputs are checked
+in the task container; `/tmp` is used for the script and manifest, never
+`/app`. The script never imports third-party packages, never executes a
+deliverable, and never modifies a file.
+
+* **Exists/type**: regular file, not a symlink (symlinked deliverables are not
+  graded); directories must be real directories. `kind` mismatches fail.
+* **Size**: 0 bytes fails; `>= 90 MiB` warns; `> 95 MiB` fails (artifact limit).
+  Files over 95 MiB skip format/hash work.
+* **zip**: valid archive, non-empty, CRC `testzip()`, no absolute/`..`/
+  backslash member paths, no duplicate or case-colliding names; optional
+  `zip_members` (exact, `.../member`, or unique-basename match).
+* **docx/xlsx/pptx**: valid zip plus `[Content_Types].xml` and
+  `word/document.xml` / `xl/workbook.xml` + at least one sheet /
+  `ppt/presentation.xml`; `required_terms` are searched in extracted XML text.
+* **pdf**: `%PDF-` header and `%%EOF` in the last 1 KiB.
+* **ifc**: starts with `ISO-10303-21;`, contains `END-ISO-10303-21;`; a
+  missing `IFCPROJECT` is a warning.
+* **py**: `compile(text, path, "exec")` in memory (never imported/executed).
+* **json**: `json.loads`. **csv**: parseable, at least one non-empty row.
+* **md/txt/html/xml/yaml**: non-empty; `TODO`, `TBD`, `FIXME`, `[insert`,
+  `lorem ipsum` produce a `placeholders` warning (never a hard fail).
+* **unknown format**: non-empty; the first 16 bytes hex (`magic`) is recorded
+  and the verifier must inspect it.
+* **required_terms** (case-insensitive) are checked in text-like content and
+  extracted office/IFC text; for zip/pdf/unknown they are a warning because
+  they cannot be checked mechanically.
+* **directories**: exist and contain at least one regular file newer than
+  `task_started`; up to 20 files are listed.
+* **instruction paths**: as described above.
+
+Output is exactly one JSON object on the last stdout line:
+`{"ok": bool, "checks": [{path, check, status, detail}], "deliverables":
+[{path, size, format, sha256, ...}]}`. `ok` is false when any check failed;
+warnings do not fail. Exit status is 0 for a normal run and 2 for a
+missing/unreadable manifest (JSON error on stdout). A checker crash, timeout,
+or manifest error inside the harness is reported as a **warning**, never as a
+deliverable failure, so a broken checker cannot zero a task.
+
+Hard (`fail`) checks become gaps for repair; `warn` checks are passed to the
+verifier to inspect. Deterministic preflight always runs **before** the
+verifier so missing/corrupt files are fixed without spending verifier calls.
+
+## Verifier role and read-only guarantees
+
+The verifier is a new `Agent` in a fresh conversation (only `bash`,
+`read_file`, and, if the task has MCP servers, read-only app tools). It does
+not get `write_file`, `edit_file`, or `record_plan`; those names are refused in
+dispatch even if a model hallucinates them. MCP tools whose names begin with a
+mutating verb (`send`, `create`, `update`, `delete`, `remove`, `open`, `close`,
+`post`, `put`, `write`, `set`, `add`, `patch`, `assign`, `submit`, `reply`,
+`forward`, `archive`, `move`, `upload`, `insert`, `edit`, `modify`, `approve`,
+`reject`, `resolve`, `escalate`, `schedule`, `book`, `cancel`) are hidden from
+the verifier in direct mode and refused in `mcp_call` in catalog mode; the
+number hidden is logged. `mcp_find` only searches the verifier's allowed set.
+The worker keeps every mutating app tool so it can perform task-required
+actions (send mail, open/close cases, update trackers).
+
+The verifier's loop is bounded to 8 tool rounds and its own deadline; when it
+hits the limit or wraps up it is asked for a verdict without tools. Its reply
+is parsed as follows: empty reply → no actionable gaps (reported as "empty
+reply", not PASS); structured JSON with `gaps`/`verdict`/`checks` → parsed;
+numbered list → one gap per item (labels `requirement:`, `evidence:`, `fix:`
+are extracted when present); otherwise text containing `PASS` (and no negated
+PASS or gap list) → PASS; anything else → one unstructured gap carrying the
+report text. Verifier gaps and preflight failures are merged with rough
+dedupe and numbered `G-01...` for the repair prompt and final note.
+
+The verifier is told not to create or modify any file or app state. Bash
+cannot be hard-sandboxed without blocking the recomputation the verifier needs,
+so this is a prompt-level guarantee for `bash` (the read-only MCP filter and
+the file-tool refusal in dispatch are enforced in code).
+
+## Budget and phase schedule
+
+`TASK_BUDGET_SEC` (default `3600`) is the target. The effective budget is
+
+```
+B = min(TASK_BUDGET_SEC, max(30, session.time_left() - 30))   # when timed
+B = TASK_BUDGET_SEC                                            # when untimed
+```
+
+`Budget.deadline = monotonic() + B`, and `remaining()` returns the smaller of
+`session.time_left()` and `deadline - now`, so the harness never plans work
+past the evaluator's deadline. Every phase threshold is "seconds remaining" on
+this effective clock. The hard stop is 30 s remaining: ordinary model calls,
+`bash`, and MCP calls are cut off so they cannot run inside the last 30 s; the
+wrap-up summary call is capped at 240 s and stops at its role's floor.
+
+| Phase | Wraps when remaining | Starts only if | Notes |
+|---|---|---|---|
+| worker execute | `0.28·B` | — | worker summary leaves room for verify |
+| preflight | — | > 4 s | ≤ 90 s exec timeout |
+| verifier round 1 | `0.15·B` | `remaining - until ≥ 75 s` | one fresh verifier; skipped when not affordable |
+| repair round 1 | `0.06·B` | `remaining - until ≥ 60 s` | short repair is better than none |
+| verifier round 2 | `max(45 s, 0.03·B)` | `remaining - until ≥ 30 s` | fresh re-check with the gap ledger |
+| repair round 2 | `45 s` | `remaining ≥ 90 s` | last-resort round |
+| final re-check | `max(45 s, 0.03·B)` | `remaining - until ≥ 30 s` | only after a final repair, if affordable |
+
+Examples: with `B = 3600` the worker wraps at 1008 s remaining, the first
+verifier at 540 s, repair 1 at 216 s, re-verify at 108 s, repair 2 at 45 s.
+With the kit smoke task (`left = 600` → `B = 570`), the worker wraps at 159.6 s;
+the first verifier is skipped unless the worker finishes early enough (it needs
+160.5 s remaining), preflight still runs, and the final summary fits before the
+hard stop. A no-op smoke run is therefore fast and never runs a verifier it
+cannot afford. A `TASK_BUDGET_SEC` lower than the session's remaining time is
+honored as a soft target; a shorter session always caps `B`.
+
+Every role computes its own wrap-up call as
+`min(WRAP_UP_SEC, remaining - max(until, stop))`, so a slow summary cannot
+starve the next stage when a stage fits, and the verdict/summary always arrives
+before the hard stop. `bash` timeouts are capped by `remaining - max(until,
+stop)` and the evaluator's `exec_timeout_sec`; MCP calls are capped the same
+way.
+
+## Tools and MCP
+
+* **Worker**: `bash`, `read_file` (optional 1-based `offset`/`limit`),
+  `write_file` (with `append`), `edit_file`, `record_plan`, plus the task's MCP
+  tools.
+* **Verifier**: `bash`, `read_file`, plus read-only MCP tools (or
+  `mcp_find`/`mcp_call` in catalog mode).
+* **MCP discovery**: servers are started concurrently (max 4 at a time) inside
+  a 45 s total budget with a 20 s per-server timeout; a dead, slow or invalid
+  server is logged and skipped, never fatal. Direct function tools are offered
+  when the schema JSON is ≤ 40,000 chars and the total tool count is ≤ 128;
+  otherwise the prompt lists the servers and `mcp_find`/`mcp_call` are added.
+  The worker's discovered registry is reused by all verifiers in the task
+  (no duplicate discovery), filtered per verifier.
+* **Streaming/retries/compaction**: every model call streams; retries cover
+  `408/409/429/5xx`, connection errors, mid-stream errors and streams without a
+  finish reason, with backoff `5/15/30/60/120 s` and `Retry-After` honored when
+  it fits before the reserve (a multi-hour `Retry-After` stops retrying and
+  wraps up instead of sleeping). The 400 remedy chain (context → compact, token
+  parameter fallback, effort drop, output shrink, Responses API switch),
+  provider-field preservation, Claude cache marks, and compaction (trim old
+  results → notes → unread trim) are inherited from `custom-openai`.
+* **CONTEXT_WINDOW**: seeds `Agent.context_window` before any 400. With a known
+  window, `COMPACT_AT_TOKENS` is honored as the compaction trigger (clamped so
+  the output ceiling still fits), so `COMPACT_AT_TOKENS=150000` on a 4M-token
+  window compacts at 150k rather than at the old `window/4` floor. A
+  context-full 400 still teaches the window when the env var is absent.
+* **Per-role models**: `Agent` takes `model`/`effort`; usage frames and
+  `cache_control` marking use the agent's own model. `role_model("verifier")`
+  honors `VERIFIER_MODEL` only when `MODEL_API` starts with
+  `openai-compatible/`; for a `google-cloud/<id>` entry every role uses
+  `MODEL_NAME` (the sponsor key works only for the declared model).
+
+### Local-dev tool-result mirror (`MIRROR_TOOL_RESULTS`)
+
+Through the local OpenCode Go proxy, the default worker model (`ple-worker` →
+`subq-savant-1.4-free`) receives `role: "tool"` messages as an empty array
+(`[]`) — a model/bridge quirk, not a protocol error: the request is accepted
+and the harness sends the results correctly (verified with a logging proxy and
+direct probes). `iceman-contributor-free` reads tool messages normally.
+
+`mirror_tool_results()` therefore appends each round's tool outputs as a text
+`user` message **in addition to** the standard tool messages. This is on by
+default only for `openai-compatible/` entries (`MIRROR_TOOL_RESULTS=1`/`0`
+forces it on/off) and is off for `google-cloud/<id>`, so Stage 2 sends the
+standard Chat Completions tool protocol unchanged. Local runs use the mirror so
+the worker can see command and MCP output (and `record_plan`, `read_file`,
+`write_file` results). The mirror is clipped at 20,000 chars per result.
+
+## Environment variables and configuration
+
+| Variable | Default | Meaning |
 |---|---|---|
-| `MAX_OUTPUT_TOKENS` | `32000` | Max completion tokens per call (lowered automatically if the endpoint enforces a smaller cap). For GPT 6 Astra in a local run, whose reasoning counts toward it, set its maximum, `128000` |
-| `COMPACT_AT_TOKENS` | `150000` | Prompt token threshold that triggers context compaction (this sample sets `90000` for gpt-oss's 131,072-token window; raise it when you switch to a model with a larger one) |
-| `REASONING_EFFORT` | the model's highest | Reasoning level sent with each call: `max` for Claude, GLM, GPT-6 and DeepSeek-V4, `high` for the others |
+| `MODEL_NAME` | — | Model id sent on calls (e.g. `ple-worker` locally, `claude-opus-5-5` in Stage 2). |
+| `MODEL_API` | — | Full declared `model_api`; gates local-only overrides (`openai-compatible/`). |
+| `MODEL_BASE_URL`, `MODEL_API_KEY` | — | OpenAI-compatible endpoint and key (set by the evaluator/kit). |
+| `TASK_BUDGET_SEC` | `3600` | Target budget; capped by `session.time_left() - 30`. |
+| `MAX_OUTPUT_TOKENS` | `32000` | Output ceiling per call (auto-lowered if the endpoint refuses it). |
+| `COMPACT_AT_TOKENS` | `150000` | Compaction prompt threshold (honored with a known window; clamped to fit). |
+| `CONTEXT_WINDOW` | unset | Context window in tokens, seeded before the first call. |
+| `REASONING_EFFORT` | per model | Overrides the default (`max` for Claude/GLM/GPT-6/DeepSeek-V4, `high` otherwise). |
+| `VERIFIER_MODEL` | unset | **Local only**: verifier model override, honored only for `openai-compatible/` entries. Remove before final submission. |
+| `MIRROR_TOOL_RESULTS` | `auto` | Local-dev tool-result mirror; `auto` = on for `openai-compatible/`, off for `google-cloud/`. |
+| `PYTHONDONTWRITEBYTECODE` | — | Set `"1"` in `submission.yaml` so the read-only `/opt/harness` gets no `__pycache__` writes. |
 
-## Debugging on your host
+### Local dev configuration (current `submission.yaml`)
 
-To run `serve.py` directly on your host outside Docker:
+`model_api: openai-compatible/ple-worker` (proxy alias → `subq-savant-1.4-free`),
+`MODEL_BASE_URL` supplied by `--model-base-url http://localhost:4010/v1`,
+`VERIFIER_MODEL: iceman-contributor-free`, `TASK_BUDGET_SEC: "3600"` (host smoke
+uses a smaller value), `MAX_OUTPUT_TOKENS: "16000"`,
+`COMPACT_AT_TOKENS: "150000"`, `CONTEXT_WINDOW: "4194304"`,
+`PYTHONDONTWRITEBYTECODE: "1"`. Local dev needs the workspace proxy
+(`tools/opencode_proxy.py` on port 4010; outside this entry). The harness never
+reads `artifacts/`, grader files, or dev reference files; local runs are a
+shakedown only.
+
+### Final (`google-cloud/<id>`) configuration
+
+Switch `submission.yaml` to the chosen `google-cloud/<id>`, remove
+`model_base_url` and `VERIFIER_MODEL`, keep `TASK_BUDGET_SEC`,
+`MAX_OUTPUT_TOKENS`, `COMPACT_AT_TOKENS` (per model; e.g. `400000–500000` for a
+1M window, `90000` for gpt-oss) and `CONTEXT_WINDOW`, and keep
+`PYTHONDONTWRITEBYTECODE: "1"`. All roles then run `MODEL_NAME`; the mirror is
+off; `role_model` ignores `VERIFIER_MODEL` even if it is left in the
+environment.
+
+**Artifacts rules**: committed `artifacts/` must be exported by `eval/run.py`
+from this harness running the declared model (`model_api` in `submission.yaml`
+must match what the harness calls). Do not hand-edit `artifacts/` or generate it
+with free models; the harness itself never reads or writes `artifacts/`.
+
+## Running tests
+
+From the harness directory (stdlib only; no model endpoint or container
+needed):
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-MODEL_BASE_URL=http://localhost:4000/v1 MODEL_API_KEY=$MODEL_PROXY_KEY MODEL_NAME=gpt-oss-120b PORT=8765 \
-    .venv/bin/python serve.py
+python3 -m py_compile serve.py preflight.py harness.py tests/test_preflight.py tests/test_budget.py
+python3 tests/test_preflight.py     # 70 tests, ~10 s (includes 90/96 MiB fixtures)
+python3 tests/test_budget.py        # 41 tests, <1 s
 ```
 
-Then connect `eval/run.py` to it from the competition repository:
+The preflight tests build fixtures in a temp directory and run the real
+`preflight.py` as a subprocess, exactly as the harness does in the task
+container. Every corrupt-format fixture asserts a `fail` status and
+`ok is False`; valid fixtures assert `pass`; placeholder and oversized files
+assert warnings; symlinks, missing files, directory freshness, instruction
+paths, the workdir-scan fallback, manifest errors, and non-mutation are covered.
 
-```bash
-uv run python eval/run.py --url ws://127.0.0.1:8765 --name custom-openai --tasks data-center-site-model
-```
+Host-side end-to-end checks (outside the entry) used during development:
+`tools/mock_evaluator.py` / `tools/host_smoke.sh` from the workspace start
+`serve.py` as a subprocess and speak the serve WebSocket protocol against a
+temp task directory with the local proxy (no Docker); `kit check` runs the real
+smoke/MCP/cancel stages in Docker.
+
+## Known limitations and risks
+
+* **Free-model local dev**: `ple-worker` (`subq-savant-1.4-free`) is blind to
+  `role: "tool"` outputs through the local proxy (the mirror compensates);
+  `iceman-contributor-free` verifies well but is nondeterministic — the same
+  smoke task passed cleanly and once produced a false gap claiming tool outputs
+  were empty. The harness keeps `final_message` honest (`unresolved` /
+  `not re-verified`) rather than trusting a summary.
+* **One verifier at a time**: the design prefers a single fresh verifier per
+  round over parallel fan-out for reliability on free endpoints and to stay
+  inside the egress proxy's memory limit. Up to three verifier conversations
+  can run over a task (round 1, round 2, final re-check), each bounded to 8
+  tool rounds and its deadline.
+* **Verifier `bash` is not sandboxed**: the verifier is instructed not to
+  create/modify files or app state, and file-write tools/mutating MCP tools are
+  enforced read-only in code, but `bash` could technically write; the prompt
+  forbids it and the verifier's commands are visible in `session.log`.
+* **Read-only MCP filter is a name heuristic**: unusual mutating tool names
+  that do not start with a listed verb are not hidden. Worker MCP calls are
+  logged so the verifier can inspect the same state.
+* **Preflight warnings vs failures**: placeholder markers, missing
+  `IFCPROJECT`, oversized-but-under-95 MiB files, and unverifiable
+  `required_terms` (zip/pdf/unknown) are warnings; the verifier decides. A
+  missing reference-like path named in the task is a warning, not a failure; a
+  missing deliverable-like path under the workdir is a failure. Extra files the
+  task did not ask for are not checked when a plan or instruction paths exist.
+* **Workdir scan fallback** only triggers when the manifest has no deliverables
+  and no instruction paths; it checks up to 25 new files and skips hidden/tool
+  directories. A worker that writes scratch files into the workdir in a
+  plan-less task can have them checked as deliverables.
+* **Plan drift**: the manifest is built after the worker's first run from the
+  last `record_plan`; a plan change during repair does not rebuild the manifest
+  (the verifier still checks the task as written).
+* **Tiny budgets**: with `B < ~100 s` the `0.28·B` wrap threshold falls below
+  the 30 s hard stop, so ordinary work stops at the hard stop and the worker
+  may finish without a summary; the final message then falls back to the plan
+  and deliverables. The harness never exceeds the session's own deadline.
+* **No task-ID branches or hard-coded answers/paths**: all manifest, preflight,
+  and verifier logic is generic (task text, plan JSON, file extensions,
+  deliverable directory roots). The local proxy, `MIRROR_TOOL_RESULTS`, and
+  `VERIFIER_MODEL` are local-dev only; Stage 2 uses the declared
+  `google-cloud/<id>` model for every role.

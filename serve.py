@@ -12,18 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tool-calling harness for any OpenAI-compatible model endpoint.
+"""Plan-work-verify harness for any OpenAI-compatible model endpoint.
 
-Connects to `MODEL_BASE_URL` using `MODEL_API_KEY` and `MODEL_NAME`. The model
-works in the task container through four built-in tools (`bash`, `read_file`,
-`write_file`, `edit_file`) plus the task's own MCP tools, and finishes when it
-provides a complete answer without calling a tool. That answer becomes the final
-message. Calls go to the Chat Completions API, or to the Responses API for
-OpenAI's GPT-6 models (`RESPONSES_MODELS`).
+Each task runs: the worker captures a structured plan via `record_plan` and
+executes the task; a deterministic preflight checker validates the deliverables
+inside the task container; a fresh, read-only verifier inspects the files (and
+app state) and reports PASS or numbered gaps; the worker repairs the gaps; and
+at most two repair rounds run, each followed by fresh verification. The final
+message is the worker's latest summary plus a short verification note.
+
+The worker gets `bash`, `read_file`, `write_file`, `edit_file`, `record_plan`
+and the task's MCP tools. Verifiers get only `bash`, `read_file` and read-only
+app tools; they never share the worker's conversation. The model is reached
+through `MODEL_BASE_URL`, `MODEL_API_KEY` and `MODEL_NAME` (Chat Completions,
+or the Responses API for OpenAI's GPT-6 models).
 
 Optional environment variables: `MAX_OUTPUT_TOKENS` (default `32000`),
-`COMPACT_AT_TOKENS` (default `150000`), and `REASONING_EFFORT` (default `max`
-for Claude, GLM, GPT-6 and DeepSeek-V4, `high` for other models).
+`COMPACT_AT_TOKENS` (default `150000`), `CONTEXT_WINDOW` (context window in
+tokens, seeded before any context-full 400), `REASONING_EFFORT`,
+`TASK_BUDGET_SEC` (default `3600`, capped by the session's own remaining time)
+and `VERIFIER_MODEL` (honored only when `MODEL_API` starts with
+`openai-compatible/`, for local development).
 """
 
 from __future__ import annotations
@@ -34,6 +43,8 @@ import os
 import posixpath
 import re
 import sys
+import time
+import traceback
 import types
 from typing import Any
 
@@ -41,13 +52,22 @@ import openai
 import taskbridge
 
 MODEL = os.environ.get("MODEL_NAME", "")
+MODEL_API = os.environ.get("MODEL_API", "")
 # The model's highest reasoning level: max for Claude, GLM, GPT-6 and
 # DeepSeek-V4, high for the others (Gemini refuses max). REASONING_EFFORT
-# overrides it.
+# overrides it for every role.
 MAX_EFFORT_MODELS = ("claude", "glm", "gpt-6", "deepseek-v4")
-EFFORT = os.environ.get("REASONING_EFFORT") or (
-    "max" if any(m in MODEL.lower() for m in MAX_EFFORT_MODELS) else "high"
-)
+
+
+def effort_for(model: str) -> str:
+  """Returns the reasoning effort to send for `model`."""
+  return os.environ.get("REASONING_EFFORT") or (
+      "max" if any(m in (model or "").lower() for m in MAX_EFFORT_MODELS)
+      else "high"
+  )
+
+
+EFFORT = effort_for(MODEL)
 # OpenAI's GPT-6 models only support function tools combined with
 # reasoning_effort on the Responses API. Other models also switch to
 # /v1/responses if /v1/chat/completions returns a 400 directing them there.
@@ -67,6 +87,46 @@ MAX_TOOLS = 128
 KEEP_RECENT_RESULTS = 12
 FINISH_MARGIN_SEC = 180
 RETRY_WAITS = (5, 15, 30, 60, 120)
+
+# --- Effective budget and phase thresholds ---------------------------------
+# TASK_BUDGET_SEC is the task's target budget. The effective budget B is
+# min(TASK_BUDGET_SEC, max(30, session_left - 30)) when the session is timed,
+# so every phase ends before the evaluator's own deadline. Phase thresholds
+# below are "seconds remaining" on the effective clock (see Budget).
+TASK_BUDGET_SEC = float(os.environ.get("TASK_BUDGET_SEC", "3600") or 3600)
+SESSION_MARGIN_SEC = 30.0  # keep B at least this far inside the session limit
+MIN_BUDGET_SEC = 30.0
+HARD_STOP_SEC = 30.0  # no model/tool work inside the last 30 s of B
+MIN_WRAP_SEC = 30.0  # least time a role's wrap-up call must get when possible
+MIN_MODEL_SEC = 8.0  # do not start a model call with less than this left
+WORKER_SHARE = 0.28  # worker wraps up when this fraction of B remains
+VERIFY_SHARE = 0.15  # first verifier wraps up when this fraction remains
+REPAIR_SHARE = 0.06  # first repair wraps up when this fraction remains
+REVERIFY_SHARE = 0.03  # second (re-)verifier wraps up at this share of B
+MIN_VERIFY_SEC = 75.0  # only start the first verifier with this much room
+MIN_REPAIR_WORK_SEC = 60.0  # repair round 1 needs this much work before its deadline
+MIN_RECHECK_SEC = 30.0  # re-verify / final re-check needs this much room
+MIN_ROUND2_SEC = 90.0  # second repair only if at least this much remains
+FINAL_MARGIN_SEC = 15.0  # re-verify / repair-2 floor above HARD_STOP_SEC
+WRAP_UP_SEC = 240.0  # cap on any wrap-up (summary/verdict) model call
+MAX_FIX_ROUNDS = 2
+VERIFIER_MAX_TOOL_ROUNDS = 8
+MCP_DISCOVERY_BUDGET_SEC = 45.0
+MCP_SERVER_TIMEOUT_SEC = 20.0
+MCP_DISCOVERY_CONCURRENCY = 4
+PREFLIGHT_TIMEOUT_SEC = 90
+PREFLIGHT_SCRIPT_REMOTE = "/tmp/ple_preflight.py"
+PREFLIGHT_MANIFEST_REMOTE = "/tmp/ple_manifest.json"
+MAX_FINAL_CHARS = 1_000_000
+# MCP tool names that look like they change app state are hidden from the
+# verifier and refused in mcp_call (name-verb heuristic; read tools are
+# get/list/search/read/describe/inspect/show/query/count/find/...).
+MUTATING = re.compile(
+    r"^(send|create|update|delete|remove|open|close|post|put|write|set|add"
+    r"|patch|assign|submit|reply|forward|archive|move|upload|insert|edit"
+    r"|modify|approve|reject|resolve|escalate|schedule|book|cancel)",
+    re.I,
+)
 # How endpoints word an error saying the conversation no longer fits (xAI's:
 # "maximum prompt length is N but the request contains M tokens"). OpenAI's
 # error for too many tools ("'tools': array too long") does not match.
@@ -129,22 +189,48 @@ client = openai.AsyncOpenAI(
     timeout=900,
 )
 
-SYSTEM = """You are an expert engineer working on a task in a Linux container. Your tools act inside it: bash (it \
-starts in {workdir}), read_file, write_file and edit_file. The container has no internet access.{mcp}
+WORKER_SYSTEM = """You are an expert engineer working on a task in a Linux container. Your tools act inside it: \
+bash (it starts in {workdir}), read_file, write_file, edit_file and record_plan. The container has no internet \
+access.{mcp}
 
 How to work:
 - Read the whole task, then look at the files you were given before choosing an approach.
+- After reading the task and the files it points to, call record_plan with every deliverable's exact path and \
+format, what it must contain, and how you will verify it. Then execute; if the files show the plan is wrong, call \
+record_plan again to correct it.
 - Work in small, verified steps. Compute numbers with code rather than by hand, and check units.
 - When the task says how the result is checked (a time limit, a format, a test), check it that way yourself.
 - Write each deliverable exactly where, under the name and in the format the task asks for. Write it early, then \
 improve it.
 - Produce office and binary formats (docx, xlsx, pdf, ...) with code, such as python3 and the libraries in the \
 container, so they are real files of that format.
+- If the task also asks for actions in its apps (send or reply to mail, open or close a case, update a tracker or \
+work package), do them with the app tools and confirm them with read tools.
 - Before you finish, open every deliverable again and check that it is complete and readable.
 - You have about {minutes} minutes in total; the time left is shown after the results of your tools.
 
-When the work is done, answer without calling a tool: a short summary of what you delivered (the path of each file) \
-and the key results. That answer is graded together with your files."""
+When the work is done, answer without calling a tool: a short summary of what you delivered (the path of each file), \
+the key results, and any app actions taken. That answer is graded together with your files."""
+
+VERIFIER_SYSTEM = """You are an independent verifier checking an engineer's work on a task in a Linux container \
+with no internet access. Your tools act inside it: bash (it starts in {workdir}), read_file and, when the task has \
+apps, read-only app tools. The task, the plan, the engineer's summary and the deterministic preflight report are \
+given below.{mcp}
+
+Do not trust the summary. Open every deliverable yourself and check it against the task as written:
+- Check the path, the format, every part the task asks for, and any stated list, value or count.
+- Recompute the key numbers yourself with code (python3 via bash); check units and hard constraints.
+- Check every requirement and acceptance check the task states.
+- For tasks with apps, inspect the app state the task requires (mailbox, tracker, work package, document, ...) with \
+the read-only tools and quote what you find.
+- Do not create or modify any file or app state. Do not run commands that write files; use read-only checks.
+- If something cannot be verified, say so explicitly and report it as a gap; never pass it silently.
+- Review the preflight report: a warn is a hint to inspect; a fail is a gap.
+- You have about {minutes} minutes for this check; the time left is shown after the results of your tools.
+
+If every requirement holds and every check is verified, reply with PASS (the single word) and nothing else. \
+Otherwise reply with a numbered list of gaps; for each gap give the requirement, the evidence (path:line or the \
+command and its output), and a concrete fix. Reply PASS only when there are zero gaps and zero unverified items."""
 
 MCP_DIRECT = """
 
@@ -155,6 +241,10 @@ MCP_CATALOG = """
 The task also offers its own tools, listed below by server. Call mcp_find to see a tool's parameters, then mcp_call \
 to run it.
 {catalog}"""
+
+MCP_READONLY = """
+
+Only read-only tools from the task's apps are offered here; tools that change app state are withheld."""
 
 SUMMARY_PROMPT = """The conversation is getting long, so the earlier turns will be removed. Write notes that let you \
 continue without them: what the task requires, what you found in the files, every file you created or changed (with \
@@ -206,9 +296,18 @@ TOOLS = [
     ),
     tool(
         "read_file",
-        "Read a text file from the task container.",
+        "Read a text file from the task container. Use offset/limit for long"
+        " files; for binary files use bash (python3, unzip -l, ...).",
         ["path"],
         path={"type": "string"},
+        offset={
+            "type": "integer",
+            "description": "First line to return (1-based; default 1).",
+        },
+        limit={
+            "type": "integer",
+            "description": "Maximum number of lines to return (default all).",
+        },
     ),
     tool(
         "write_file",
@@ -255,6 +354,93 @@ MCP_TOOLS = [
         arguments={"type": "object"},
     ),
 ]
+
+
+def _string_list(description: str) -> dict[str, Any]:
+  """Builds a JSON Schema array-of-strings property."""
+  return {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": description,
+  }
+
+
+# Worker-only control tool: records the structured plan without touching the
+# task container. The harness uses it to build the preflight manifest and to
+# give the verifier the deliverables and checks the worker committed to.
+RECORD_PLAN_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "record_plan",
+        "description": (
+            "Record the structured plan for this task. Call it after reading"
+            " the task and its files, before executing: list every deliverable"
+            " with its exact path, format, required content and how you will"
+            " verify it. It does not touch the filesystem."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "deliverables": {
+                    "type": "array",
+                    "description": (
+                        "Every deliverable file or directory the task asks for."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": (
+                                    "Absolute path, or a path relative to the"
+                                    " working directory."
+                                ),
+                            },
+                            "format": {
+                                "type": "string",
+                                "description": (
+                                    "File format, e.g. zip, docx, xlsx, pdf,"
+                                    " ifc, py, json, csv, md, directory."
+                                ),
+                            },
+                            "required_content": _string_list(
+                                "What the deliverable must contain."
+                            ),
+                            "verification": _string_list(
+                                "How you will verify it (checks, tests,"
+                                " recomputations)."
+                            ),
+                            "required_terms": _string_list(
+                                "Key terms or values that must appear in the"
+                                " deliverable."
+                            ),
+                            "zip_members": _string_list(
+                                "For zip deliverables: expected member paths."
+                            ),
+                        },
+                        "required": ["path", "format"],
+                    },
+                },
+                "approach": {
+                    "type": "string",
+                    "description": "How you will produce the deliverables.",
+                },
+                "constraints": _string_list(
+                    "Hard constraints stated by the task."
+                ),
+                "risks": _string_list("Risks or ambiguities to watch."),
+            },
+            "required": ["deliverables"],
+        },
+    },
+}
+
+# Verifiers get only read tools; the worker gets everything.
+READ_ONLY_TOOLS = [
+    item for item in TOOLS
+    if item["function"]["name"] in ("bash", "read_file")
+]
+WORKER_TOOLS = list(TOOLS) + [RECORD_PLAN_TOOL]
 
 
 def clip(text: str, limit: int = TOOL_RESULT_CHARS) -> str:
@@ -454,7 +640,9 @@ def drop_thinking(
   return message
 
 
-def marked(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def marked(
+    messages: list[dict[str, Any]], model: str | None = None
+) -> list[dict[str, Any]]:
   """Returns the messages a Chat Completions call sends.
 
   For Claude, this is a copy whose system prompt and newest message carry
@@ -464,11 +652,14 @@ def marked(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
   Args:
     messages: The conversation so far.
+    model: The model the call will use (defaults to the module-level model);
+      cache marking is per model so a local verifier override works.
 
   Returns:
     `messages` itself for other models, or the marked copy for Claude.
   """
-  if not CACHE_MARK:
+  cache_mark = CACHE_MARK if model is None else "claude" in model.lower()
+  if not cache_mark:
     return messages
   out = list(messages)
   for i in {0, len(out) - 1}:
@@ -561,6 +752,172 @@ def chat_usage(usage: Any) -> Any:
           cached_tokens=getattr(details, "cached_tokens", 0) or 0
       ),
   )
+
+
+def role_model(role: str) -> str:
+  """Returns the model id a role should call.
+
+  `VERIFIER_MODEL` (and `PLANNER_MODEL`, if ever used) is honored only when the
+  entry declares an `openai-compatible/` model, for local development. In the
+  final google-cloud submission every role uses `MODEL_NAME`: the sponsor key
+  only works for the declared model and `model_api` must match it.
+
+  Args:
+    role: Role name, e.g. "worker", "verifier".
+
+  Returns:
+    The model id to send on that role's calls.
+  """
+  if MODEL_API.startswith("openai-compatible/"):
+    override = os.environ.get(f"{role.upper()}_MODEL", "").strip()
+    if override:
+      return override
+  return MODEL
+
+
+MIRROR_RESULT_CHARS = 20_000
+MIRROR_HEADER = (
+    "Tool results (mirrored as text because this endpoint's tool-message"
+    " replay can come back empty; treat these as the outputs of the tools you"
+    " just called):"
+)
+
+
+def mirror_tool_results() -> bool:
+  """Returns whether to mirror each round's tool results as a text message.
+
+  Local-dev compatibility shim: through the OpenCode Go proxy, subq-savant
+  (`ple-worker`) receives `role: "tool"` results as an empty array (`[]`), so
+  the worker cannot read command or MCP output; iceman reads them normally.
+  Appending the round's outputs as a text user message (in addition to the
+  standard tool messages) makes them visible to that endpoint and is harmless
+  for models that read tool messages. Default: on only for local
+  `openai-compatible/` entries; `MIRROR_TOOL_RESULTS=1`/`0` forces it on/off.
+  Stage 2 google-cloud entries leave it off.
+  """
+  raw = os.environ.get("MIRROR_TOOL_RESULTS", "auto").strip().lower()
+  if raw in ("1", "true", "yes", "on"):
+    return True
+  if raw in ("0", "false", "no", "off"):
+    return False
+  return MODEL_API.startswith("openai-compatible/")
+
+
+class Budget:
+  """Effective task budget and remaining-time clock shared by every role.
+
+  B = min(TASK_BUDGET_SEC, max(30, left - 30)) when the session is timed, else
+  TASK_BUDGET_SEC. `deadline` is monotonic() + B, and `remaining()` returns the
+  smaller of the session's `time_left()` and `deadline - now`, so the harness
+  never plans work past the evaluator's own deadline. Phase thresholds are
+  fractions of B, expressed as "seconds remaining" on this clock.
+  """
+
+  def __init__(
+      self, session: taskbridge.Session, target: float | None = None
+  ):
+    self.session = session
+    self.target = TASK_BUDGET_SEC if target is None else float(target)
+    left = session.time_left()
+    if left is not None:
+      self.budget = min(
+          self.target, max(MIN_BUDGET_SEC, left - SESSION_MARGIN_SEC)
+      )
+    else:
+      self.budget = self.target
+    self.started = time.monotonic()
+    self.deadline = self.started + self.budget
+
+  def remaining(self) -> float:
+    """Returns seconds left on the effective clock (never past the session)."""
+    rem = self.deadline - time.monotonic()
+    left = self.session.time_left()
+    return min(left, rem) if left is not None else rem
+
+  def elapsed(self) -> float:
+    """Returns seconds spent since the budget started."""
+    return max(0.0, time.monotonic() - self.started)
+
+  def share(self, fraction: float) -> float:
+    """Returns `fraction` of the effective budget, in seconds remaining."""
+    return self.budget * fraction
+
+  def can_start(self, until: float, min_sec: float) -> bool:
+    """Whether at least `min_sec` fits before `until` seconds remaining."""
+    return self.remaining() - until >= min_sec
+
+
+def wrap_floor(
+    until: float, next_until: float | None = None, next_min: float = 0.0
+) -> float:
+  """Returns the seconds-remaining floor for a role's wrap-up call.
+
+  A role starts wrapping when `until` seconds remain; its wrap-up call may use
+  up to WRAP_UP_SEC but must stop early enough to leave `next_min` seconds
+  before `next_until` for the next stage. When that next window cannot fit
+  even with MIN_WRAP_SEC left for the summary, only the hard stop is reserved
+  and the scheduler decides whether the next stage is affordable.
+
+  Args:
+    until: Seconds remaining at which the role wraps up.
+    next_until: Seconds-remaining threshold of the next stage, if any.
+    next_min: Work window the next stage needs before `next_until`.
+
+  Returns:
+    Seconds remaining at which the wrap-up call must stop.
+  """
+  if next_until is None:
+    return HARD_STOP_SEC
+  want = next_until + max(0.0, next_min)
+  if want >= until - MIN_WRAP_SEC:
+    return HARD_STOP_SEC
+  return max(HARD_STOP_SEC, want)
+
+
+def verify_until(budget: Budget, round_no: int) -> float:
+  """Returns the seconds-remaining threshold at which a verifier wraps up."""
+  if round_no <= 1:
+    return budget.share(VERIFY_SHARE)
+  return max(HARD_STOP_SEC + FINAL_MARGIN_SEC, budget.share(REVERIFY_SHARE))
+
+
+def repair_until(budget: Budget, round_no: int) -> float:
+  """Returns the seconds-remaining threshold at which a repair wraps up."""
+  if round_no <= 1:
+    return budget.share(REPAIR_SHARE)
+  return HARD_STOP_SEC + FINAL_MARGIN_SEC
+
+
+def is_mutating(name: str) -> bool:
+  """Returns whether an MCP tool name looks like it changes app state."""
+  return bool(MUTATING.match(str(name or "").strip()))
+
+
+def preview_args(args: Any, limit: int = 400) -> str:
+  """Returns a compact, log-safe preview of tool arguments."""
+  try:
+    return json.dumps(args, ensure_ascii=False)[:limit]
+  except (TypeError, ValueError):
+    return repr(args)[:limit]
+
+
+def retry_after_seconds(exc: Any) -> float | None:
+  """Returns a provider's Retry-After header in seconds, when present."""
+  response = getattr(exc, "response", None)
+  headers = getattr(response, "headers", None)
+  if headers is None:
+    return None
+  try:
+    raw = headers.get("retry-after")
+  except Exception:  # pylint: disable=broad-except
+    return None
+  if raw is None:
+    return None
+  try:
+    value = float(raw)
+  except (TypeError, ValueError):
+    return None
+  return value if 0 <= value < 1e9 else None
 
 
 class MCPServer(taskbridge.MCPClient):
@@ -798,60 +1155,167 @@ class StreamCut(openai.OpenAIError):  # pylint: disable=g-bad-exception-name
 
 
 class Agent:
-  """Manages the conversation, tool execution, and context compaction loop."""
+  """Manages one role's conversation, tool execution, and compaction loop.
 
-  def __init__(self, session: taskbridge.Session):
+  The worker runs the task with all tools (including `record_plan`); a
+  verifier runs in a fresh conversation with read-only tools. `until` is the
+  seconds-remaining threshold at which the role wraps up, and `stop` is the
+  seconds-remaining floor its wrap-up call must not cross.
+  """
+
+  def __init__(
+      self,
+      session: taskbridge.Session,
+      *,
+      role: str = "worker",
+      model: str | None = None,
+      effort: str | None = None,
+      budget: Budget | None = None,
+      until: float | None = None,
+      stop: float | None = None,
+      mcp: dict[str, tuple[MCPServer, dict[str, Any]]] | None = None,
+      max_tool_rounds: int | None = None,
+  ):
     self.session = session
-    self.tools = list(TOOLS)
+    self.role = role
+    self.model = model or MODEL
+    self.read_only = role != "worker"
+    self.update_final = role == "worker"
+    self.budget = budget or Budget(session)
+    self.until = FINISH_MARGIN_SEC if until is None else float(until)
+    self.stop = HARD_STOP_SEC if stop is None else float(stop)
+    # Full MCP registry shared with the verifier; None means discover on run().
+    self.mcp_pool = mcp
     self.mcp: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
+    self.mcp_ready = False
+    self.mcp_note = ""
+    self.plan: dict[str, Any] | None = None
+    self.max_tool_rounds = max_tool_rounds
+    self.tools = list(READ_ONLY_TOOLS if self.read_only else WORKER_TOOLS)
     self.messages: list[dict[str, Any]] = []
     self.prompt_tokens = 0
     # Each call asks for output_limit(): output_ceiling (MAX_OUTPUT_TOKENS,
     # lowered by shrink_output when the endpoint refuses that many), or less
     # when the context window has less room beside the prompt.
     self.output_ceiling = int(os.environ.get("MAX_OUTPUT_TOKENS", "32000"))
-    self.context_window: int | None = None  # learned from a context-full error
+    # CONTEXT_WINDOW seeds the context window before any 400; a context-full
+    # error still teaches it when the env var is absent.
+    window = os.environ.get("CONTEXT_WINDOW", "").strip()
+    self.context_window: int | None = (
+        int(window) if window.isdigit() and int(window) > 0 else None
+    )
     self.max_output = self.output_ceiling  # the limit the last call asked for
     # max_tokens once an endpoint refuses this one
     self.token_limit = "max_completion_tokens"
     # empty once an endpoint refuses it
-    self.effort = {"reasoning_effort": EFFORT}
+    self.effort = {
+        "reasoning_effort": (
+            effort if effort is not None else effort_for(self.model)
+        )
+    }
     # whether calls go to the Responses API rather than Chat Completions
-    self.responses = MODEL.lower().startswith(RESPONSES_MODELS)
+    self.responses = self.model.lower().startswith(RESPONSES_MODELS)
+    # kept for compatibility with the original single-agent loop; budget
+    # reservations now live in `until` (wrap threshold) and `stop` (floor)
     self.finish_margin = FINISH_MARGIN_SEC
+    self.last_text = ""
+    # Local-dev shim for endpoints that drop tool-message output (see
+    # mirror_tool_results): also append each round's outputs as text.
+    self.mirror_results = mirror_tool_results()
 
-  async def run(self) -> str:
-    """Runs the agent tool-calling loop until the task is complete.
+  def remaining(self) -> float:
+    """Returns seconds left on the effective budget (never past the session)."""
+    return self.budget.remaining()
+
+  def work_reserve(self) -> float:
+    """Seconds remaining at which ordinary work (calls, bash, MCP) must stop.
+
+    Normally the wrap threshold (`until`) is above the hard stop (`stop`). On
+    very short budgets `until` can fall below `stop`; work then stops at the
+    hard stop instead of running past it.
+    """
+    return max(self.until, self.stop)
+
+  def system_prompt(self, mcp_note: str) -> str:
+    """Builds the role's system prompt with workdir, MCP note and minutes."""
+    left = self.remaining()
+    minutes = max(1, int(left // 60))
+    template = WORKER_SYSTEM if self.role == "worker" else VERIFIER_SYSTEM
+    return template.format(
+        workdir=self.session.workdir, mcp=mcp_note, minutes=minutes
+    )
+
+  def wrap_prompt(self, why: str) -> str:
+    """Returns the one-time wrap-up user message for this role."""
+    if self.update_final:
+      return (
+          f"{why} Stop working now and answer with your final summary: what"
+          " you delivered, where, and the key results."
+      )
+    return (
+        f"{why} Stop inspecting now and reply with your verdict: PASS if"
+        " every requirement holds and every check is verified; otherwise a"
+        " numbered list of the remaining gaps, each with the requirement,"
+        " evidence and a concrete fix."
+    )
+
+  def _fallback_text(self) -> str:
+    """Returns the best text available when a model call cannot complete."""
+    if self.update_final:
+      return self.session.final_message or self.last_text or ""
+    return self.last_text
+
+  async def run(self, prompt: str | None = None) -> str:
+    """Runs the role's tool-calling loop until the model answers.
+
+    The first call builds the system prompt and initial user message; later
+    calls on the same agent (repair) append `prompt` to the existing
+    conversation and continue.
+
+    Args:
+      prompt: User message for this run; defaults to the task instruction on
+        the first call.
 
     Returns:
-      The final summary message produced by the agent.
+      The final summary (worker) or verdict (verifier) text.
     """
-    mcp = await self.connect_mcp()
-    left = self.session.time_left()
-    # time kept for the final summary: FINISH_MARGIN_SEC, or a quarter of a
-    # short task's time
-    self.finish_margin = (
-        FINISH_MARGIN_SEC
-        if left is None
-        else min(FINISH_MARGIN_SEC, max(left, 0) / 4)
-    )
-    self.messages = [
-        {
-            "role": "system",
-            "content": SYSTEM.format(
-                workdir=self.session.workdir,
-                mcp=mcp,
-                minutes=int(left / 60) if left else "unlimited",
-            ),
-        },
-        {"role": "user", "content": self.session.instruction},
-    ]
+    if not self.mcp_ready:
+      self.mcp_note = await self.connect_mcp()
+      self.mcp_ready = True
+    mcp_note = self.mcp_note
+    if self.read_only and mcp_note:
+      mcp_note += MCP_READONLY
+    if not self.messages:
+      self.messages = [
+          {"role": "system", "content": self.system_prompt(mcp_note)},
+          {
+              "role": "user",
+              "content": (
+                  prompt if prompt is not None else self.session.instruction
+              ),
+          },
+      ]
+    elif prompt is not None:
+      self.messages.append({"role": "user", "content": prompt})
     # head: the text of an answer cut off at the output limit
-    nudges, head = 0, ""
+    nudges, head, tool_rounds = 0, "", 0
     while True:
-      left = self.session.time_left()
-      if left is not None and left < self.finish_margin:
+      left = self.remaining()
+      if left <= self.until:
         return await self.finish("Time is almost up.")
+      if (
+          self.max_tool_rounds is not None
+          and tool_rounds >= self.max_tool_rounds
+      ):
+        return await self.finish(
+            "Inspection limit reached.",
+            prompt=(
+                "You have reached the inspection limit. Stop inspecting now"
+                " and reply with your verdict: PASS if every requirement holds"
+                " and every check is verified; otherwise a numbered list of the"
+                " remaining gaps (requirement, evidence, fix)."
+            ),
+        )
       try:
         reply = await self.complete(head=head)
       except OutOfTime:
@@ -869,7 +1333,9 @@ class Agent:
         self.messages.append(reply.message())
       text = visible(head + reply.text)
       if text:
-        self.session.final_message = text
+        self.last_text = text
+        if self.update_final:
+          self.session.final_message = text
       if not reply.calls:
         if visible(reply.text) and reply.finish == "length":
           # cut off at the output limit: ask for the rest, and reset the
@@ -885,17 +1351,22 @@ class Agent:
           })
           continue
         if visible(reply.text) or nudges >= 2:
-          return text or self.session.final_message
+          return text or self._fallback_text()
         nudges += 1  # only consecutive empty turns end the run
         self.messages.append({
             "role": "user",
             "content": (
                 "Continue the task; when it is done, answer with "
                 "your summary of the deliverables."
+                if self.update_final
+                else "Continue the check; when it is done, reply with PASS or"
+                " a numbered list of gaps."
             ),
         })
         continue
       nudges, head = 0, ""
+      tool_rounds += 1
+      outputs: list[tuple[str, str]] = []
       for call, args in zip(reply.calls.values(), arguments):
         result = (
             await self.run_tool(call["name"], args)
@@ -910,34 +1381,48 @@ class Agent:
         self.messages.append(
             {"role": "tool", "tool_call_id": call["id"], "content": result}
         )
-      left = self.session.time_left()
-      if left is not None:
-        self.messages[-1]["content"] += f"\n[{int(left // 60)} minutes left]"
+        outputs.append((call["name"], result))
+      left = self.remaining()
+      note = f"\n[{max(0, int(left // 60))} minutes left]"
+      if self.mirror_results and outputs:
+        # Local-dev shim: a text copy of this round's outputs, for endpoints
+        # that replay role:"tool" messages as empty (see mirror_tool_results).
+        mirrored = [
+            f"[{index}] {name}:\n{clip(result, MIRROR_RESULT_CHARS)}"
+            for index, (name, result) in enumerate(outputs, 1)
+        ]
+        self.messages.append({
+            "role": "user",
+            "content": MIRROR_HEADER + "\n\n" + "\n\n".join(mirrored) + note,
+        })
+      else:
+        self.messages[-1]["content"] += note
       if self.prompt_tokens > self.compact_at():
         await self.compact()
 
-  async def finish(self, why: str) -> str:
-    """Prompts the model for a final summary without tools when time is up.
+  async def finish(self, why: str, prompt: str | None = None) -> str:
+    """Prompts the model for a final summary or verdict without tools.
+
+    The wrap-up call gets at most WRAP_UP_SEC and stops at `self.stop` seconds
+    remaining, so later stages (or final composition) still have time.
 
     Args:
-      why: Reason string prepended to the wrap-up prompt.
+      why: Reason string for the default wrap-up prompt.
+      prompt: Explicit wrap-up prompt, overriding the role's default.
 
     Returns:
-      The final summary text, falling back to `self.session.final_message`.
+      The final text, or the role's fallback text when the call fails.
     """
+    left = self.remaining()
+    if left <= max(MIN_MODEL_SEC, self.stop + 2.0):
+      return self._fallback_text()
     self.messages.append({
         "role": "user",
-        "content": (
-            f"{why} Stop working now and answer with your final "
-            "summary: what you delivered, where, and the key results."
-        ),
+        "content": prompt if prompt is not None else self.wrap_prompt(why),
     })
-    left = self.session.time_left()
-    # the summary call gets taskbridge.time_share(left, 30) seconds, and at
-    # least 5
-    reserve = (
-        0 if left is None else left - max(5, taskbridge.time_share(left, 30))
-    )
+    # stop at `self.stop`, and use at most WRAP_UP_SEC
+    timeout = min(WRAP_UP_SEC, max(5.0, left - self.stop))
+    reserve = max(0.0, left - timeout)
     try:
       text = visible(
           (
@@ -946,31 +1431,106 @@ class Agent:
       )
     except (CutOff, openai.OpenAIError, OutOfTime):
       text = ""
-    return text or self.session.final_message
+    if text:
+      self.last_text = text
+      if self.update_final:
+        self.session.final_message = text
+    return text or self._fallback_text()
+
+  async def discover_mcp(self) -> dict[str, tuple[MCPServer, dict[str, Any]]]:
+    """Connects to the task's MCP servers and registers all their tools.
+
+    Servers are started concurrently (bounded) inside a total discovery
+    budget; a dead, slow or invalid server is logged and skipped, never fatal.
+
+    Returns:
+      Mapping of unique function name to (server, tool definition).
+    """
+    specs = list(self.session.mcp_servers)
+    if not specs:
+      return {}
+    deadline = time.monotonic() + MCP_DISCOVERY_BUDGET_SEC
+    semaphore = asyncio.Semaphore(MCP_DISCOVERY_CONCURRENCY)
+
+    async def start_one(spec: Any):
+      try:
+        server = MCPServer(self.session, spec)
+      except (KeyError, TypeError, ValueError) as exc:
+        return None, "invalid MCP server spec: " + str(exc)
+      async with semaphore:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.5:
+          return server, (
+              f"discovery budget ({MCP_DISCOVERY_BUDGET_SEC:.0f}s) exhausted"
+          )
+        timeout = min(MCP_SERVER_TIMEOUT_SEC, remaining)
+        try:
+          await asyncio.wait_for(server.start(), timeout)
+        except taskbridge.Cancelled:
+          raise
+        except asyncio.TimeoutError:
+          return server, f"timed out after {timeout:.0f}s"
+        except (
+            taskbridge.TaskError,
+            taskbridge.MCPError,
+            OSError,
+            RuntimeError,
+            ValueError,
+        ) as exc:
+          return server, str(exc)
+        except Exception as exc:  # pylint: disable=broad-except
+          return server, f"{type(exc).__name__}: {exc}"
+      return server, None
+
+    results = await asyncio.gather(*(start_one(spec) for spec in specs))
+    pool: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
+    for server, error in results:
+      if server is None:
+        await self.session.log(f"MCP server skipped: {clip(str(error), 300)}")
+        continue
+      if error is not None:
+        await self.session.log(
+            f"MCP server {server.name} unavailable: {clip(str(error), 300)}"
+        )
+        continue
+      for tool_def in server.tools:
+        name = re.sub(
+            r"[^A-Za-z0-9_-]", "_", f"{server.name}__{tool_def['name']}"
+        )
+        pool[unique_name(name, pool)] = (server, tool_def)
+      await self.session.log(
+          f"MCP server {server.name}: {len(server.tools)} tools"
+      )
+    return pool
 
   async def connect_mcp(self) -> str:
-    """Connects to the task's MCP servers and registers their tools.
+    """Registers this role's MCP tools and returns the system-prompt section.
 
-    Exposes a small set of MCP tools directly as OpenAI functions; for larger
-    tool sets, lists their names in the system prompt and exposes `mcp_find`
-    and `mcp_call`.
+    The worker sees every tool. A verifier reuses the worker's discovered
+    registry and only gets tools whose names do not look mutating; mutating
+    tools are also refused in `mcp_call`/direct dispatch (defense in depth).
+    Small catalogs are exposed directly as OpenAI functions; for larger tool
+    sets the prompt lists names and `mcp_find`/`mcp_call` are added.
 
     Returns:
       The system-prompt section describing the available MCP tools.
     """
-    for spec in self.session.mcp_servers:
-      server = MCPServer(self.session, spec)
-      try:
-        await server.start()
-      except (taskbridge.TaskError, RuntimeError, ValueError) as exc:
-        await self.session.log(f"MCP server {server.name} unavailable: {exc}")
-        continue
-      for t in server.tools:
-        name = re.sub(r"[^A-Za-z0-9_-]", "_", f"{server.name}__{t['name']}")
-        self.mcp[unique_name(name, self.mcp)] = (server, t)
+    if self.mcp_pool is None:
+      self.mcp_pool = await self.discover_mcp()
+    hidden: list[str] = []
+    allowed: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
+    for name, (server, tool_def) in self.mcp_pool.items():
+      if self.read_only and is_mutating(tool_def.get("name") or name):
+        hidden.append(name)
+      else:
+        allowed[name] = (server, tool_def)
+    if hidden:
+      listed = ", ".join(hidden[:12]) + (" ..." if len(hidden) > 12 else "")
       await self.session.log(
-          f"MCP server {server.name}: {len(server.tools)} tools"
+          f"MCP read-only filter for {self.role}: hid {len(hidden)} mutating"
+          f" tool(s): {listed}"
       )
+    self.mcp = allowed
     if not self.mcp:
       return ""
     functions = [
@@ -978,18 +1538,20 @@ class Agent:
             "type": "function",
             "function": {
                 "name": name,
-                "description": (t.get("description") or t["name"])[:1024],
+                "description": (tool_def.get("description") or tool_def["name"])[
+                    :1024
+                ],
                 "parameters": (
                     {
                         k: v
-                        for k, v in (t.get("inputSchema") or {}).items()
+                        for k, v in (tool_def.get("inputSchema") or {}).items()
                         if k != "$schema"
                     }
                     or {"type": "object", "properties": {}}
                 ),
             },
         }
-        for name, (_, t) in self.mcp.items()
+        for name, (_, tool_def) in self.mcp.items()
     ]
     if (
         len(json.dumps(functions)) <= DIRECT_MCP_CHARS
@@ -1057,13 +1619,14 @@ class Agent:
   ) -> Reply:
     """Streams one model completion with retries and context-limit recovery.
 
-    Stops streaming `reserve` seconds before the task deadline. Automatically
-    adapts token limit parameters, shrinks output ceilings, or compacts the
-    conversation when the endpoint reports a context-length error.
+    Stops streaming when `reserve` seconds remain on the effective budget (the
+    role's wrap threshold, or its wrap-up floor). Automatically adapts token
+    limit parameters, shrinks output ceilings, or compacts the conversation
+    when the endpoint reports a context-length error.
 
     Args:
       tool_choice: OpenAI `tool_choice` value (`"auto"` or `"none"`).
-      reserve: Seconds before the task deadline at which to cut off the call.
+      reserve: Seconds remaining at which to cut off the call.
       head: Prefix text from a prior length-truncated reply, if continuing.
 
     Returns:
@@ -1078,7 +1641,7 @@ class Agent:
       StreamCut: If every stream, retries included, ends without a finish
         reason.
     """
-    reserve = self.finish_margin if reserve is None else reserve
+    reserve = self.work_reserve() if reserve is None else reserve
     waits = iter(RETRY_WAITS)
     while True:
       try:
@@ -1103,15 +1666,21 @@ class Agent:
       wait = next(waits, None)
       if wait is None:
         raise failure
-      left = self.session.time_left()
-      if left is not None and left - wait < reserve:
+      left = self.remaining()
+      # A provider's Retry-After (free models return multi-hour 429s) is
+      # honored only when it fits before the reserve; never sleep past it.
+      hint = retry_after_seconds(failure)
+      if hint is not None:
+        wait = max(wait, hint)
+      if left - wait < reserve:
         await self.session.log(
-            f"model call failed ({str(failure)[:300]}); no time left to wait"
-            f" {wait}s"
+            f"{self.role}: model call failed ({clip(str(failure), 300)}); no"
+            f" time left to wait {wait:.0f}s"
         )
         raise OutOfTime(str(failure)[:300]) from failure
       await self.session.log(
-          f"model call failed ({str(failure)[:300]}); again in {wait}s"
+          f"{self.role}: model call failed ({clip(str(failure), 300)}); again"
+          f" in {wait:.0f}s"
       )
       await asyncio.sleep(wait)
 
@@ -1280,17 +1849,19 @@ class Agent:
   def compact_at(self) -> int:
     """Returns the prompt token threshold at which to trigger compaction.
 
+    `COMPACT_AT_TOKENS` is honored when the context window is known (from
+    CONTEXT_WINDOW or a context-full error), clamped down so that the output
+    ceiling still fits beside the prompt in the window. This lets an operator
+    set a low compaction threshold (e.g. 150k) even on a 4M-token window.
+
     Returns:
-      `COMPACT_AT_TOKENS`, or a lower threshold when the known context window
-      requires more room for output.
+      The prompt token threshold for compaction.
     """
     if not self.context_window:
       return COMPACT_AT_TOKENS
     room = min(self.output_ceiling, self.context_window // 2)
-    return max(
-        self.context_window // 4,
-        min(COMPACT_AT_TOKENS, self.context_window - room - CONTEXT_MARGIN),
-    )
+    affordable = self.context_window - room - CONTEXT_MARGIN
+    return max(MIN_OUTPUT, min(COMPACT_AT_TOKENS, affordable))
 
   def estimate_prompt_tokens(self) -> int:
     """Estimates prompt token count at four JSON characters per token.
@@ -1316,7 +1887,7 @@ class Agent:
       reserve: float,
       head: str | None = None,
   ) -> Reply:
-    """Streams a single chat completion call up to `reserve` seconds before end.
+    """Streams one chat completion call until `reserve` seconds remain.
 
     If `head` is provided and the stream is cut off or cancelled, updates
     `self.session.final_message` with `visible(head + reply.text)`.
@@ -1324,17 +1895,17 @@ class Agent:
     Args:
       messages: Conversation message list to send.
       tool_choice: OpenAI `tool_choice` setting (`"auto"` or `"none"`).
-      reserve: Seconds to hold back before the session deadline.
+      reserve: Seconds remaining on the effective budget at which to cut off.
       head: Prefix text from an earlier truncated response, or `None`.
 
     Returns:
       The accumulated `Reply` instance.
 
     Raises:
-      CutOff: If the stream times out at `left - reserve`.
+      CutOff: If the stream times out at `remaining() - reserve`.
       asyncio.CancelledError: If the task is cancelled during streaming.
     """
-    left = self.session.time_left()
+    left = self.remaining()
     self.max_output = self.output_limit()
     reply = Reply()
 
@@ -1343,8 +1914,8 @@ class Agent:
         await self.respond(reply, messages, tool_choice)
         return
       stream = await client.chat.completions.create(
-          model=MODEL,
-          messages=marked(messages),
+          model=self.model,
+          messages=marked(messages, self.model),
           tools=self.tools,
           tool_choice=tool_choice,
           stream=True,
@@ -1369,7 +1940,9 @@ class Agent:
           reply.add_call(part)
 
     try:
-      await asyncio.wait_for(read(), None if left is None else left - reserve)
+      await asyncio.wait_for(
+          read(), None if left is None else max(0.05, left - reserve)
+      )
     except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
       if head is not None:
         self.session.final_message = (
@@ -1418,7 +1991,7 @@ class Agent:
     """
     effort = self.effort.get("reasoning_effort")
     stream = await client.responses.create(
-        model=MODEL,
+        model=self.model,
         input=response_input(messages),
         tools=[
             {"type": "function", **t["function"], "strict": False}
@@ -1494,32 +2067,56 @@ class Agent:
         or 0
     )
     await self.session.usage(
-        MODEL, usage.prompt_tokens or 0, usage.completion_tokens or 0, cached
+        self.model, usage.prompt_tokens or 0, usage.completion_tokens or 0, cached
     )
 
   async def run_tool(self, name: str, args: dict[str, Any]) -> str:
     """Dispatches a tool call by `name` and returns its clipped text output.
 
+    Verifiers are read-only: file-writing tools are refused even if a model
+    hallucinates them, and mutating MCP tools are refused in both the direct
+    and catalog paths.
+
     Args:
       name: Tool function name (`bash`, `read_file`, `write_file`, `edit_file`,
-        `mcp_find`, `mcp_call`, or a direct MCP tool name).
+        `record_plan`, `mcp_find`, `mcp_call`, or a direct MCP tool name).
       args: Parsed tool arguments dictionary.
 
     Returns:
       The tool output or error string.
     """
-    await self.session.log(f"{name} {json.dumps(args)[:400]}")
+    if self.read_only and name in ("write_file", "edit_file", "record_plan"):
+      return (
+          f"error: the {self.role} is read-only; {name} is not available"
+      )
+    await self.session.log(f"{self.role}: {name} {preview_args(args)}")
     try:
       if name == "mcp_call":
         name, args = str(args.get("tool", "")), args.get("arguments") or {}
         args = json.loads(args) if isinstance(args, str) else args
+        if not isinstance(args, dict):
+          return "error: mcp_call arguments must be a JSON object"
         if name not in self.mcp:
+          if self.read_only and name in (self.mcp_pool or {}):
+            raw = self.mcp_pool[name][1].get("name") or name
+            if is_mutating(raw):
+              return (
+                  "error: this verifier is read-only; that app tool changes"
+                  " app state and is not available"
+              )
           return f"error: no tool named {name!r}; use mcp_find"
       if name in self.mcp:
-        server, t = self.mcp[name]
-        return clip(await server.call(t["name"], args))
+        server, tool_def = self.mcp[name]
+        if self.read_only and is_mutating(tool_def.get("name") or name):
+          return (
+              "error: this verifier is read-only; that app tool changes app"
+              " state and is not available"
+          )
+        return clip(await self.call_mcp(server, tool_def["name"], args))
       if name == "mcp_find":
         return self.find_mcp(str(args.get("query", "")))
+      if name == "record_plan":
+        return await self.record_plan(args)
       handler = {
           "bash": self.bash,
           "read_file": self.read_file,
@@ -1542,6 +2139,41 @@ class Agent:
     ) as exc:
       return f"error: {type(exc).__name__}: {exc}"
 
+  async def call_mcp(
+      self, server: MCPServer, tool_name: str, args: dict[str, Any]
+  ) -> str:
+    """Calls one MCP tool, clamping its timeout to this role's phase budget."""
+    left = self.remaining()
+    cap = max(5, min(300, int(left - self.work_reserve())))
+    original = server.timeout_sec
+    server.timeout_sec = min(original, cap)
+    try:
+      return await server.call(tool_name, args)
+    finally:
+      server.timeout_sec = original
+
+  async def record_plan(self, args: dict[str, Any]) -> str:
+    """Stores the worker's structured plan without touching the filesystem.
+
+    Args:
+      args: Parsed `record_plan` arguments (deliverables, approach, ...).
+
+    Returns:
+      `"plan recorded"`, or an error string for malformed arguments.
+    """
+    if self.read_only:
+      return f"error: the {self.role} is read-only; record_plan is not available"
+    plan = args.get("plan") if isinstance(args.get("plan"), dict) else args
+    if not isinstance(plan, dict):
+      return "error: record_plan expects an object with a deliverables list"
+    self.plan = plan
+    try:
+      summary = json.dumps(plan, ensure_ascii=False)
+    except (TypeError, ValueError):
+      summary = repr(plan)
+    await self.session.log(f"{self.role}: plan recorded: {clip(summary, 1000)}")
+    return "plan recorded"
+
   def path(self, path: str) -> str:
     """Resolves `path` relative to `self.session.workdir` if not absolute.
 
@@ -1562,16 +2194,15 @@ class Agent:
 
     Args:
       command: Shell command string to run.
-      timeout_sec: Timeout in seconds, cut to end before the time kept for the
-        final summary.
+      timeout_sec: Timeout in seconds, cut to end at this role's wrap threshold
+        so a command never eats the next stage's budget.
 
     Returns:
       Formatted exit code and command output string.
     """
     cap = int(self.session.limits.get("exec_timeout_sec") or 600)
-    left = self.session.time_left()
-    if left is not None:
-      cap = min(cap, max(1, int(left - self.finish_margin)))
+    left = self.remaining()
+    cap = min(cap, max(1, int(left - self.work_reserve())))
     result = await self.session.exec(
         command, taskbridge.positive_int(timeout_sec, 120, cap)
     )
@@ -1581,11 +2212,21 @@ class Agent:
         f" {result['exit_code']}{note}\n{result['output'] or '(no output)'}"
     )
 
-  async def read_file(self, path: str) -> str:
+  async def read_file(
+      self,
+      path: str,
+      offset: int | None = None,
+      limit: int | None = None,
+  ) -> str:
     """Reads a UTF-8 text file from `path` in the task container.
+
+    Use `offset`/`limit` to page through long files instead of loading them
+    whole. `offset` is 1-based; `limit` counts lines.
 
     Args:
       path: File path inside the task container.
+      offset: First line to return (1-based), or None for the start.
+      limit: Maximum number of lines to return, or None for all.
 
     Returns:
       Decoded file contents, or a notice if the file is binary or empty.
@@ -1596,7 +2237,31 @@ class Agent:
           f"{path} is a binary file ({len(data)} bytes); inspect it with bash"
           " (python3, unzip -l, ...)"
       )
-    return data.decode("utf-8", "replace") or "(empty file)"
+    text = data.decode("utf-8", "replace")
+    if offset is None and limit is None:
+      return text or "(empty file)"
+    lines = text.splitlines(keepends=True)
+    try:
+      start = max(0, int(offset) - 1) if offset is not None else 0
+    except (TypeError, ValueError):
+      start = 0
+    try:
+      count = max(1, int(limit)) if limit is not None else len(lines)
+    except (TypeError, ValueError):
+      count = len(lines)
+    chunk = "".join(lines[start : start + count])
+    if not chunk:
+      return (
+          f"(no lines at offset {start + 1}; the file has {len(lines)}"
+          " line(s))"
+      )
+    end = min(start + count, len(lines))
+    if start > 0 or end < len(lines):
+      chunk += (
+          f"\n[... lines {start + 1}-{end} of {len(lines)}; use offset/limit"
+          " for more ...]"
+      )
+    return chunk
 
   async def write_file(
       self, path: str, content: str, append: bool = False
@@ -1713,7 +2378,7 @@ class Agent:
       notes = await self.stream(
           self.messages[:cut] + [{"role": "user", "content": SUMMARY_PROMPT}],
           "none",
-          self.finish_margin,
+          self.until,
       )
     except (openai.APIError, StreamCut, asyncio.TimeoutError) as exc:
       await self.session.log(
@@ -1779,21 +2444,1367 @@ class Agent:
     return True
 
 
+# ===========================================================================
+# Plan / manifest helpers
+# ===========================================================================
+
+# Deliverable directories and file extensions used for the no-plan fallback
+# (generic, from the task text only; no task ids or answers).
+DIRECTORY_ROOTS = (
+    "/app/files",
+    "/filesystem",
+    "/app/output",
+    "/app/tools/.apps_data",
+)
+DELIVERABLE_EXTS = frozenset({
+    ".ifc", ".zip", ".docx", ".xlsx", ".pptx", ".pdf", ".py", ".json",
+    ".csv", ".md", ".txt", ".html", ".htm", ".xml", ".yaml", ".yml",
+    ".step", ".stp", ".stl", ".obj", ".dxf", ".dwg", ".sql", ".js", ".ts",
+    ".c", ".cpp", ".h", ".sh", ".png", ".jpg", ".jpeg", ".svg", ".ipynb",
+})
+DIR_FORMATS = frozenset({"dir", "directory", "folder", "files"})
+REFERENCE_MARKERS = (
+    "/input/", "/inputs/", "/reference/", "/references/", "/spec/",
+    "/specs/", "/fixture/", "/fixtures/", "/assets/", "/vendor/",
+    "/templates/", "/data/", "/tmp/",
+)
+SYSTEM_ROOTS = (
+    "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/proc",
+    "/sys", "/dev", "/run", "/var", "/boot", "/root", "/home", "/snap",
+    "/nix", "/srv",
+)
+ABS_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+/?"
+)
+
+
+def resolve_work_path(workdir: str, raw: str) -> str:
+  """Resolves a deliverable path against the task workdir (POSIX)."""
+  raw = str(raw or "").strip()
+  if not raw:
+    return ""
+  if not raw.startswith("/"):
+    raw = posixpath.join(workdir or "/", raw)
+  return posixpath.normpath(raw)
+
+
+def extract_absolute_paths(text: str) -> list[str]:
+  """Extracts absolute POSIX-looking paths from task text (URLs excluded)."""
+  found: list[str] = []
+  for match in ABS_PATH_RE.finditer(text or ""):
+    raw = match.group(0).rstrip(".,;:!?")
+    if raw and raw not in found:
+      found.append(raw)
+  return found
+
+
+def reference_like(path: str, workdir: str) -> bool:
+  """Returns whether `path` sits under a reference/input/spec-like directory.
+
+  For paths inside the workdir the markers match the workdir-relative path,
+  so a workdir that itself lives under e.g. `/tmp` does not taint every path.
+  """
+  normalized = path.rstrip("/") or "/"
+  root = (workdir or "/").rstrip("/") or "/"
+  lowered = normalized.lower()
+  if root != "/" and (
+      normalized == root or normalized.startswith(root + "/")
+  ):
+    lowered = ("/" + normalized[len(root):].lstrip("/")).lower()
+  return any(marker in lowered for marker in REFERENCE_MARKERS)
+
+
+def allowed_path_root(path: str, workdir: str) -> bool:
+  """Returns whether `path` is in the workdir, a deliverable root, or /filesystem."""
+  if any(path == root or path.startswith(root + "/") for root in SYSTEM_ROOTS):
+    return False
+  root = (workdir or "/").rstrip("/") or "/"
+  if root != "/" and (path == root or path.startswith(root + "/")):
+    return True
+  return any(
+      path == item or path.startswith(item + "/") for item in DIRECTORY_ROOTS
+  )
+
+
+def clean_string_list(value: Any) -> list[str]:
+  """Returns non-empty strings from a list-like plan field."""
+  if not isinstance(value, list):
+    return []
+  return [
+      str(item)
+      for item in value
+      if isinstance(item, (str, int, float)) and str(item).strip()
+  ]
+
+
+def plan_deliverables(plan: Any, workdir: str) -> list[dict[str, Any]]:
+  """Normalizes the deliverables from a recorded plan into manifest entries."""
+  out: list[dict[str, Any]] = []
+  if not isinstance(plan, dict):
+    return out
+  items = plan.get("deliverables")
+  if not isinstance(items, list):
+    return out
+  seen: set[tuple[str, str]] = set()
+  for item in items:
+    if isinstance(item, str):
+      item = {"path": item}
+    if not isinstance(item, dict):
+      continue
+    raw = str(item.get("path") or "").strip()
+    if not raw:
+      continue
+    path = resolve_work_path(workdir, raw)
+    if not path:
+      continue
+    fmt = str(item.get("format") or "").strip().lower().lstrip(".")
+    kind = (
+        "dir"
+        if raw.endswith("/") or fmt in DIR_FORMATS or fmt.startswith("dir")
+        else "file"
+    )
+    key = (path, kind)
+    if key in seen:
+      continue
+    seen.add(key)
+    entry: dict[str, Any] = {"path": path, "kind": kind}
+    if fmt:
+      entry["format"] = fmt
+    terms = clean_string_list(item.get("required_terms"))
+    if terms:
+      entry["required_terms"] = terms
+    members = clean_string_list(item.get("zip_members"))
+    if members:
+      entry["zip_members"] = members
+    out.append(entry)
+  return out
+
+
+def instruction_manifest_paths(
+    instruction: str, workdir: str
+) -> tuple[list[str], list[dict[str, Any]]]:
+  """Extracts (instruction_paths, fallback_deliverables) from the task text.
+
+  Fallback is used only when the worker recorded no plan deliverables:
+  deliverable-like absolute paths under the workdir or known deliverable roots
+  become file entries; the known deliverable directories become directory
+  entries. Reference/input/spec-like paths are reported as instruction paths
+  (warn if missing) but never guessed to be deliverables.
+  """
+  instruction_paths: list[str] = []
+  deliverables: list[dict[str, Any]] = []
+  seen_dirs: set[str] = set()
+  seen_files: set[str] = set()
+  for raw in extract_absolute_paths(instruction):
+    path = resolve_work_path(workdir, raw)
+    if not path or not allowed_path_root(path, workdir):
+      continue
+    ext = posixpath.splitext(path)[1].lower()
+    is_dir = path in DIRECTORY_ROOTS
+    if not is_dir and ext not in DELIVERABLE_EXTS:
+      continue
+    if path not in instruction_paths:
+      instruction_paths.append(path)
+    if reference_like(path, workdir):
+      continue
+    if is_dir:
+      if path not in seen_dirs:
+        seen_dirs.add(path)
+        deliverables.append({"path": path, "kind": "dir"})
+    elif path not in seen_files:
+      seen_files.add(path)
+      deliverables.append({"path": path, "kind": "file"})
+  return instruction_paths, deliverables
+
+
+def build_manifest(
+    session: taskbridge.Session, plan: Any, task_started: float
+) -> dict[str, Any]:
+  """Builds the preflight manifest from the plan, with instruction fallback."""
+  workdir = session.workdir or "/"
+  instruction = session.instruction or ""
+  instruction_paths, fallback = instruction_manifest_paths(
+      instruction, workdir
+  )
+  deliverables = plan_deliverables(plan, workdir)
+  if not deliverables:
+    deliverables = fallback
+  return {
+      "workdir": workdir,
+      "task_started": task_started,
+      "deliverables": deliverables,
+      "instruction_paths": instruction_paths,
+  }
+
+
+# ===========================================================================
+# Deterministic preflight bridge
+# ===========================================================================
+
+
+def preflight_source() -> str:
+  """Reads preflight.py from the harness directory (next to serve.py)."""
+  path = os.path.join(
+      os.path.dirname(os.path.abspath(__file__)), "preflight.py"
+  )
+  with open(path, "r", encoding="utf-8") as handle:
+    return handle.read()
+
+
+def preflight_warn(detail: str) -> dict[str, Any]:
+  """Builds a non-failing preflight result for checker/manifest problems."""
+  return {
+      "ok": True,
+      "checks": [{
+          "path": "",
+          "check": "preflight",
+          "status": "warn",
+          "detail": clip(detail, 1500),
+      }],
+      "deliverables": [],
+  }
+
+
+async def run_preflight(
+    session: taskbridge.Session, manifest: dict[str, Any], budget: Budget
+) -> dict[str, Any]:
+  """Runs the deterministic preflight script inside the task container.
+
+  The script and manifest are written under /tmp (never under /app). The result
+  is the last JSON line printed by the script. A checker timeout, crash or
+  manifest problem is reported as a warning, never as a deliverable failure,
+  so a broken checker cannot zero a task.
+
+  Args:
+    session: Active task session.
+    manifest: Preflight manifest dictionary.
+    budget: Shared effective budget.
+
+  Returns:
+    Normalized `{"ok", "checks", "deliverables"}` result.
+  """
+  if budget.remaining() <= 4.0:
+    await safe_log(session, "preflight: skipped (less than 4s left)")
+    return preflight_warn("skipped: less than 4 s of budget left")
+  try:
+    source = preflight_source()
+  except OSError as exc:
+    await safe_log(session, f"preflight: cannot read checker: {exc}")
+    return preflight_warn(f"cannot read preflight.py: {exc}")
+  try:
+    await session.write_file(PREFLIGHT_SCRIPT_REMOTE, source)
+    await session.write_file(
+        PREFLIGHT_MANIFEST_REMOTE, json.dumps(manifest, ensure_ascii=False)
+    )
+    timeout = max(1, min(PREFLIGHT_TIMEOUT_SEC, int(budget.remaining() - 2)))
+    result = await session.exec(
+        f"python3 {PREFLIGHT_SCRIPT_REMOTE} {PREFLIGHT_MANIFEST_REMOTE}",
+        timeout_sec=timeout,
+    )
+  except taskbridge.Cancelled:
+    raise
+  except taskbridge.TaskError as exc:
+    detail = f"preflight request failed: {clip(str(exc), 300)}"
+    await safe_log(session, detail)
+    return preflight_warn(detail)
+  except Exception as exc:  # pylint: disable=broad-except
+    traceback.print_exc()
+    detail = f"preflight failed to run: {type(exc).__name__}: {clip(str(exc), 300)}"
+    await safe_log(session, detail)
+    return preflight_warn(detail)
+  output = str(result.get("output") or "")
+  parsed: dict[str, Any] | None = None
+  for line in reversed(output.replace("\r", "\n").splitlines()):
+    line = line.strip()
+    if not line:
+      continue
+    try:
+      candidate = json.loads(line)
+    except ValueError:
+      continue
+    if isinstance(candidate, dict) and (
+        "checks" in candidate or "ok" in candidate
+    ):
+      parsed = candidate
+      break
+  if parsed is None:
+    why = (
+        "timed out"
+        if result.get("timed_out")
+        else f"exit code {result.get('exit_code')}"
+    )
+    detail = f"preflight script produced no JSON ({why})"
+    if output.strip():
+      detail += f"; output: {clip(output.strip()[-600:], 600)}"
+    await safe_log(session, detail)
+    return preflight_warn(detail)
+  if "error" in parsed and not parsed.get("checks"):
+    detail = f"preflight manifest error: {clip(str(parsed.get('error')), 300)}"
+    await safe_log(session, detail)
+    return preflight_warn(detail)
+  raw_checks, raw_deliverables = parsed.get("checks"), parsed.get("deliverables")
+  checks = (
+      [row for row in raw_checks if isinstance(row, dict)]
+      if isinstance(raw_checks, list)
+      else []
+  )
+  deliverables = (
+      [row for row in raw_deliverables if isinstance(row, dict)]
+      if isinstance(raw_deliverables, list)
+      else []
+  )
+  ok = parsed.get("ok")
+  if not isinstance(ok, bool):
+    ok = not any(row.get("status") == "fail" for row in checks)
+  normalized = {"ok": ok, "checks": checks, "deliverables": deliverables}
+  counts = preflight_counts(normalized)
+  failures = [
+      f"{row.get('check')} {row.get('path')}: {clip(str(row.get('detail', '')), 160)}"
+      for row in checks
+      if row.get("status") == "fail"
+  ]
+  summary = (
+      f"preflight: {counts['pass']} pass, {counts['fail']} fail,"
+      f" {counts['warn']} warn"
+  )
+  if failures:
+    summary += " — " + clip("; ".join(failures[:4]), 500)
+  await safe_log(session, summary)
+  return normalized
+
+
+# ===========================================================================
+# Gaps, verifier prompt, and final message composition
+# ===========================================================================
+
+
+def preflight_counts(preflight: Any) -> dict[str, int]:
+  """Counts pass/fail/warn checks in a preflight result."""
+  counts = {"pass": 0, "fail": 0, "warn": 0}
+  if isinstance(preflight, dict) and isinstance(preflight.get("checks"), list):
+    for row in preflight["checks"]:
+      if isinstance(row, dict) and row.get("status") in counts:
+        counts[row["status"]] += 1
+  return counts
+
+
+PREFLIGHT_FIX_HINTS = {
+    "exists": (
+        "Create or restore the deliverable as a regular file/directory (not a"
+        " symlink) at the requested path, written during this run."
+    ),
+    "size": "Write the real content so the file is non-empty and under 95 MiB.",
+    "format": (
+        "Rebuild the file as a valid {format} of the requested kind"
+        " (regenerate it with the proper code/library; check member paths,"
+        " required parts, labels and trailers), then re-check it."
+    ),
+    "required_terms": "Include the required terms in the deliverable content.",
+    "zip_members": (
+        "Add the missing members to the zip at the expected paths (or correct"
+        " the archive layout)."
+    ),
+    "fresh_files": (
+        "Write the task's updated deliverable files into the directory; the"
+        " files currently there are older than the task start."
+    ),
+    "instruction_path": (
+        "Create the path named in the task, or write the file at the exact"
+        " path the task asks for."
+    ),
+}
+
+
+def fix_hint(check_name: str, fmt: str = "") -> str:
+  """Returns a concrete repair hint for a failed preflight check."""
+  hint = PREFLIGHT_FIX_HINTS.get(check_name)
+  if hint is None:
+    return "Fix the problem reported in the evidence and re-check it."
+  if check_name == "format":
+    return hint.format(format=fmt or "valid file")
+  return hint
+
+
+def preflight_gaps(preflight: Any) -> list[dict[str, Any]]:
+  """Turns hard (fail) preflight checks into gap dictionaries."""
+  gaps: list[dict[str, Any]] = []
+  if not isinstance(preflight, dict):
+    return gaps
+  checks = preflight.get("checks")
+  if not isinstance(checks, list):
+    return gaps
+  formats: dict[str, str] = {}
+  deliverables = preflight.get("deliverables")
+  if isinstance(deliverables, list):
+    for row in deliverables:
+      if isinstance(row, dict) and row.get("path"):
+        formats[str(row["path"])] = str(row.get("format") or "")
+  for row in checks:
+    if not isinstance(row, dict) or row.get("status") != "fail":
+      continue
+    path = str(row.get("path") or "")
+    check_name = str(row.get("check") or "check")
+    detail = str(row.get("detail") or "")
+    where = f" at {path}" if path else ""
+    gaps.append({
+        "source": "preflight",
+        "severity": "hard",
+        "requirement": f"preflight {check_name} check{where} must pass",
+        "evidence": f"preflight {check_name}{where}: {detail}",
+        "fix": fix_hint(check_name, formats.get(path, "")),
+        "path": path,
+        "raw": "",
+    })
+  return gaps
+
+
+ITEM_START_RE = re.compile(
+    r"(?m)^[ \t]*(?:[-*][ \t]+)?(?:G-?\d+|(?:Gap|Issue|Finding)[ \t]*#?\d+|"
+    r"\d+)[ \t]*[.):\-][ \t]+"
+)
+PASS_RE = re.compile(r"\bPASS\b", re.I)
+NOT_PASS_RE = re.compile(
+    r"\b(?:not|no|cannot|can't|never|fail(?:ed|s)?(?:\s+to)?|unable\s+to)\b"
+    r"[^.\n]{0,30}\bPASS\b",
+    re.I,
+)
+LABEL_RE = re.compile(
+    r"(?i)\b(requirement|evidence|fix|expected|actual|problem|issue|finding|why)"
+    r"\s*[:=]\s*"
+)
+
+
+def try_json_object(text: str) -> dict[str, Any] | None:
+  """Parses the first JSON object in `text` (whole text, fence, or braces)."""
+  candidates = [text.strip()]
+  fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+  if fenced:
+    candidates.append(fenced.group(1))
+  start, end = text.find("{"), text.rfind("}")
+  if 0 <= start < end:
+    candidates.append(text[start : end + 1])
+  for candidate in candidates:
+    try:
+      data = json.loads(candidate)
+    except ValueError:
+      continue
+    if isinstance(data, dict):
+      return data
+  return None
+
+
+def unstructured_gap(text: str) -> dict[str, Any]:
+  """Wraps an unstructured verifier report as one actionable gap."""
+  body = (text or "").strip()
+  return {
+      "source": "verifier",
+      "severity": "hard",
+      "requirement": clip(body, 500) or "verifier reported gaps",
+      "evidence": "verifier report (unstructured)",
+      "fix": (
+          "Address every issue in the verifier's report and make the files or"
+          " app state show the fix."
+      ),
+      "path": "",
+      "raw": clip(body, 2000),
+  }
+
+
+def gap_from_json(item: Any) -> dict[str, Any] | None:
+  """Normalizes one gap from a structured verifier reply."""
+  if isinstance(item, str):
+    body = item.strip()
+    if not body:
+      return None
+    return {
+        "source": "verifier",
+        "severity": "hard",
+        "requirement": clip(body, 600),
+        "evidence": "reported by the verifier",
+        "fix": (
+            "Fix the reported problem so the requirement holds, then re-check"
+            " it."
+        ),
+        "path": "",
+        "raw": clip(body, 1600),
+    }
+  if not isinstance(item, dict):
+    return None
+  requirement = (
+      item.get("requirement")
+      or item.get("description")
+      or item.get("title")
+      or item.get("gap")
+      or ""
+  )
+  evidence = item.get("evidence") or item.get("actual") or item.get("why") or ""
+  fix = item.get("fix") or item.get("suggestion") or item.get("action") or ""
+  severity = str(item.get("severity") or "hard").strip().lower()
+  severity = "soft" if severity == "soft" else "hard"
+  try:
+    raw = json.dumps(item, ensure_ascii=False)
+  except (TypeError, ValueError):
+    raw = str(item)
+  return {
+      "source": "verifier",
+      "severity": severity,
+      "requirement": clip(str(requirement), 600) or "verifier reported a gap",
+      "evidence": clip(str(evidence), 900) or "reported by the verifier",
+      "fix": clip(str(fix), 600)
+      or "Fix the reported problem so the requirement holds, then re-check it.",
+      "path": "",
+      "raw": clip(raw, 1600),
+  }
+
+
+def split_numbered_items(text: str) -> list[str]:
+  """Splits a numbered gap list into item bodies (empty if not a list)."""
+  matches = list(ITEM_START_RE.finditer(text or ""))
+  if not matches:
+    return []
+  items: list[str] = []
+  for index, match in enumerate(matches):
+    end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+    body = text[match.end() : end].strip()
+    if body:
+      items.append(body)
+  return items
+
+
+def gap_from_item(body: str) -> dict[str, Any]:
+  """Builds a gap from one numbered verifier item, extracting labels if present."""
+  labels: dict[str, str] = {}
+  matches = list(LABEL_RE.finditer(body))
+  for index, match in enumerate(matches):
+    end = matches[index + 1].start() if index + 1 < len(matches) else len(body)
+    labels[match.group(1).lower()] = body[match.end() : end].strip().strip(";,")
+  requirement = (
+      labels.get("requirement")
+      or labels.get("problem")
+      or labels.get("issue")
+      or labels.get("finding")
+      or ""
+  )
+  evidence = labels.get("evidence") or labels.get("actual") or labels.get("why") or ""
+  fix = labels.get("fix") or labels.get("expected") or ""
+  if not requirement:
+    first = body.strip().splitlines()[0] if body.strip() else body
+    requirement = first
+  return {
+      "source": "verifier",
+      "severity": "hard",
+      "requirement": clip(requirement, 600) or "verifier reported a gap",
+      "evidence": clip(evidence, 900) or "reported by the verifier (see report)",
+      "fix": clip(fix, 600)
+      or "Fix the reported problem so the requirement holds, then re-check it.",
+      "path": "",
+      "raw": clip(body, 1600),
+  }
+
+
+def parse_verifier_reply(text: str) -> list[dict[str, Any]]:
+  """Parses a verifier reply into gaps; an empty list means PASS/no gaps.
+
+  Rules: an empty reply names no gaps; a JSON object with `gaps` (or
+  `verdict`/`checks`) is parsed structurally; a numbered list becomes one gap
+  per item; otherwise a reply containing PASS and no numbered list is treated
+  as PASS; anything else becomes one unstructured gap carrying the reply text
+  so the worker still sees it.
+
+  Args:
+    text: Raw verifier reply.
+
+  Returns:
+    List of gap dictionaries (empty when the verifier reported PASS).
+  """
+  body = visible(text or "").strip()
+  if not body:
+    return []
+  data = try_json_object(body)
+  if isinstance(data, dict):
+    raw_gaps = data.get("gaps")
+    if isinstance(raw_gaps, list) and raw_gaps:
+      parsed = [gap_from_json(item) for item in raw_gaps]
+      parsed = [gap for gap in parsed if gap]
+      if parsed:
+        return parsed
+    verdict = str(data.get("verdict") or "").strip().upper()
+    if verdict == "PASS":
+      return []
+    derived: list[dict[str, Any]] = []
+    checks = data.get("checks")
+    if isinstance(checks, list):
+      for row in checks:
+        if not isinstance(row, dict):
+          continue
+        status = str(row.get("status") or "").strip().lower()
+        if status in ("fail", "failed", "unverified", "missing", "error", "gap"):
+          derived.append(gap_from_json({
+              "requirement": row.get("requirement") or row.get("check") or "",
+              "evidence": row.get("evidence") or "",
+              "fix": row.get("fix") or "",
+          }))
+    derived = [gap for gap in derived if gap]
+    if derived:
+      return derived
+    if verdict in ("GAPS", "FAIL", "FAILED", "REJECT", "REJECTED"):
+      return [unstructured_gap(body)]
+  items = split_numbered_items(body)
+  if items:
+    return [gap_from_item(item) for item in items]
+  if PASS_RE.search(body) and not NOT_PASS_RE.search(body):
+    return []
+  return [unstructured_gap(body)]
+
+
+def gap_key(gap: dict[str, Any]) -> tuple[str, str]:
+  """Returns a rough dedupe key for a gap (normalized requirement + evidence)."""
+  def norm(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
+
+  return norm(gap.get("requirement")), norm(gap.get("evidence"))[:120]
+
+
+def merge_gaps(
+    preflight_gap_list: list[dict[str, Any]],
+    verifier_gap_list: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+  """Merges preflight and verifier gaps, dedupes roughly, and assigns IDs."""
+  merged: list[dict[str, Any]] = []
+  seen: set[tuple[str, str]] = set()
+  for gap in list(preflight_gap_list or []) + list(verifier_gap_list or []):
+    key = gap_key(gap)
+    if key in seen:
+      continue
+    seen.add(key)
+    merged.append(dict(gap))
+  for index, gap in enumerate(merged, 1):
+    gap["id"] = f"G-{index:02d}"
+  return merged
+
+
+def format_gaps(gaps: list[dict[str, Any]]) -> str:
+  """Formats numbered gaps with requirement, evidence, fix and raw report."""
+  lines: list[str] = []
+  for gap in gaps:
+    lines.append(
+        f"[{gap.get('id', '?')}] ({gap.get('severity', 'hard')},"
+        f" {gap.get('source', 'verifier')}) requirement:"
+        f" {gap.get('requirement', '')}"
+    )
+    if gap.get("evidence"):
+      lines.append(f"    evidence: {clip(str(gap['evidence']), 900)}")
+    if gap.get("fix"):
+      lines.append(f"    fix: {clip(str(gap['fix']), 600)}")
+    if gap.get("raw"):
+      lines.append(f"    report: {clip(str(gap['raw']), 1500)}")
+  return "\n".join(lines)
+
+
+def repair_prompt(gaps: list[dict[str, Any]], round_no: int) -> str:
+  """Builds the repair user message appended to the worker conversation."""
+  return (
+      f"A reviewer checked your files and found these gaps (repair round"
+      f" {round_no}):\n\n"
+      + format_gaps(gaps)
+      + "\n\nFix every gap; do not argue that a gap is already fixed — make the"
+      " file or app state show it; then reply with your updated summary."
+  )
+
+
+VERIFY_SUMMARY_CHARS = 20_000
+VERIFY_PLAN_CHARS = 12_000
+VERIFY_PREFLIGHT_CHARS = 16_000
+
+
+def summarize_preflight(preflight: Any) -> dict[str, Any]:
+  """Builds the compact preflight JSON summary shown to the verifier."""
+  checks: list[dict[str, Any]] = []
+  deliverables: list[dict[str, Any]] = []
+  if isinstance(preflight, dict):
+    raw_checks = preflight.get("checks")
+    if isinstance(raw_checks, list):
+      for row in raw_checks[:80]:
+        if not isinstance(row, dict):
+          continue
+        checks.append({
+            "path": str(row.get("path") or ""),
+            "check": str(row.get("check") or ""),
+            "status": str(row.get("status") or ""),
+            "detail": clip(str(row.get("detail") or ""), 300),
+        })
+    raw_deliverables = preflight.get("deliverables")
+    if isinstance(raw_deliverables, list):
+      for row in raw_deliverables[:40]:
+        if not isinstance(row, dict):
+          continue
+        item: dict[str, Any] = {
+            "path": row.get("path"),
+            "kind": row.get("kind", "file"),
+            "format": row.get("format"),
+            "size": row.get("size"),
+        }
+        if row.get("sha256"):
+          item["sha256"] = str(row["sha256"])[:16]
+        if row.get("files"):
+          item["files"] = list(row["files"])[:10]
+        if row.get("magic"):
+          item["magic"] = row["magic"]
+        deliverables.append(item)
+  return {
+      "ok": bool(preflight.get("ok")) if isinstance(preflight, dict) else False,
+      "checks": checks,
+      "deliverables": deliverables,
+  }
+
+
+def deliverables_listing(
+    manifest: dict[str, Any], preflight: Any
+) -> str:
+  """Lists planned/checked deliverables with sizes and formats for the verifier."""
+  lines: list[str] = []
+  seen: set[str] = set()
+  by_path: dict[str, dict[str, Any]] = {}
+  preflight_deliverables = []
+  if isinstance(preflight, dict) and isinstance(
+      preflight.get("deliverables"), list
+  ):
+    preflight_deliverables = preflight["deliverables"]
+  for row in preflight_deliverables:
+    if isinstance(row, dict) and row.get("path"):
+      by_path[str(row["path"])] = row
+  manifest_deliverables = manifest.get("deliverables")
+  if not isinstance(manifest_deliverables, list):
+    manifest_deliverables = []
+  for entry in manifest_deliverables:
+    if not isinstance(entry, dict) or not entry.get("path"):
+      continue
+    path = str(entry["path"])
+    seen.add(path)
+    found = by_path.get(path)
+    if found:
+      extra = ""
+      if found.get("kind") == "dir" or found.get("files"):
+        files = found.get("files") or []
+        extra = "; files: " + ", ".join(str(f) for f in files[:12])
+        if len(files) > 12:
+          extra += " ..."
+      lines.append(
+          f"- {path} ({found.get('format', entry.get('format', '?'))},"
+          f" {found.get('size', 0)} bytes){extra}"
+      )
+    else:
+      lines.append(
+          f"- {path} (planned deliverable; no preflight entry — missing or"
+          " not checked)"
+      )
+  for path, found in by_path.items():
+    if path in seen:
+      continue
+    lines.append(
+        f"- {path} ({found.get('format', '?')}, {found.get('size', 0)}"
+        " bytes) (found by preflight)"
+    )
+  if not lines:
+    lines.append(
+        "(no deliverables were listed in the plan; find what the task asks"
+        " for with bash)"
+    )
+  others = [
+      path
+      for path in (manifest.get("instruction_paths") or [])
+      if isinstance(path, str) and path not in seen
+  ]
+  if others:
+    lines.append(
+        "Other paths named in the task (may be inputs or unplanned"
+        " deliverables): " + ", ".join(others[:20])
+    )
+  return "\n".join(lines)
+
+
+def build_verifier_prompt(
+    session: taskbridge.Session,
+    plan: Any,
+    summary: str,
+    preflight: Any,
+    manifest: dict[str, Any],
+    previous_gaps: list[dict[str, Any]] | None = None,
+    final: bool = False,
+) -> str:
+  """Builds the fresh verifier's user message (task, plan, summary, reports)."""
+  plan_text = "none"
+  if isinstance(plan, dict) and plan:
+    try:
+      plan_text = json.dumps(plan, ensure_ascii=False, indent=2)
+    except (TypeError, ValueError):
+      plan_text = str(plan)
+    plan_text = clip(plan_text, VERIFY_PLAN_CHARS)
+  summary_text = (
+      clip(summary.strip(), VERIFY_SUMMARY_CHARS)
+      if summary and summary.strip()
+      else "(the engineer returned no summary)"
+  )
+  preflight_text = clip(
+      json.dumps(summarize_preflight(preflight), ensure_ascii=False),
+      VERIFY_PREFLIGHT_CHARS,
+  )
+  sections = [
+      "## Task",
+      session.instruction,
+      "",
+      "## Plan",
+      plan_text,
+      "",
+      "## The engineer's summary",
+      summary_text,
+      "",
+      "## Deterministic preflight report",
+      preflight_text,
+      "",
+      "## Deliverables to check",
+      deliverables_listing(manifest, preflight),
+      "",
+  ]
+  if previous_gaps:
+    sections += [
+        "## Gaps from the previous review (re-check each one)",
+        format_gaps(previous_gaps),
+        "",
+        "Re-check each gap above against the current files and app state. For"
+        " each gap, state whether it is fixed and give the new evidence"
+        " (path:line or command + output). Then check for regressions and any"
+        " new gaps. If every previous gap is fixed and no new gap exists, reply"
+        " PASS; otherwise reply with a numbered list of the remaining gaps.",
+        "",
+    ]
+  else:
+    sections += [
+        "This is a fresh, independent review: inspect the actual files and app"
+        " state now, not just the summary and the preflight report.",
+        "",
+    ]
+  if final:
+    sections += [
+        "This is the final re-check after repair; there is no time for another"
+        " repair round, so report accurately whether each gap is now fixed and"
+        " any remaining or new gap.",
+        "",
+    ]
+  sections += [
+      "Reply PASS only when every requirement holds and every check is"
+      " verified; otherwise reply with a numbered list of gaps, each with the"
+      " requirement, the evidence and a concrete fix."
+  ]
+  return "\n".join(sections)
+
+
+def verification_note(
+    preflight: Any,
+    rounds: list[dict[str, Any]],
+    final_verify: dict[str, Any] | None,
+    unresolved: list[dict[str, Any]],
+    unverified_gaps: list[dict[str, Any]],
+    budget: Budget,
+) -> str:
+  """Builds the short `[verification] ...` note appended to the final message."""
+  counts = preflight_counts(preflight)
+  parts = [
+      f"preflight: {counts['pass']} pass, {counts['fail']} fail,"
+      f" {counts['warn']} warn"
+  ]
+  for record in rounds:
+    text = (
+        f"round {record.get('round')}: verifier"
+        f" {record.get('verifier', 'skipped')}"
+    )
+    if record.get("repair"):
+      text += f" -> repair {record['repair']}"
+    parts.append(text)
+  if final_verify:
+    parts.append(
+        f"final re-verify: verifier {final_verify.get('verifier', 'skipped')}"
+    )
+  if unresolved:
+    shown = "; ".join(
+        f"[{gap.get('id', '?')}] {clip(str(gap.get('requirement', '')), 140)}"
+        for gap in unresolved[:5]
+    )
+    more = f" (+{len(unresolved) - 5} more)" if len(unresolved) > 5 else ""
+    parts.append(f"unresolved: {shown}{more}")
+  elif unverified_gaps:
+    parts.append(
+        "not re-verified after the final repair:"
+        f" {len(unverified_gaps)} gap(s)"
+    )
+  parts.append(f"time {int(budget.elapsed())}/{int(budget.budget)}s")
+  return "[verification] " + "; ".join(parts) + "."
+
+
+def fallback_summary(
+    plan: Any, manifest: dict[str, Any], preflight: Any
+) -> str:
+  """Composes a summary from the plan and deliverables when the worker's is empty."""
+  lines: list[str] = []
+  if isinstance(plan, dict):
+    approach = str(plan.get("approach") or "").strip()
+    if approach:
+      lines.append(clip(approach, 1500))
+  entries: list[str] = []
+  seen: set[str] = set()
+  if isinstance(preflight, dict) and isinstance(
+      preflight.get("deliverables"), list
+  ):
+    for row in preflight["deliverables"]:
+      if not isinstance(row, dict) or not row.get("path"):
+        continue
+      seen.add(str(row["path"]))
+      kind = " [directory]" if row.get("kind") == "dir" else ""
+      entries.append(
+          f"- {row['path']} ({row.get('format', '?')}, {row.get('size', 0)}"
+          f" bytes){kind}"
+      )
+  for row in manifest.get("deliverables") or []:
+    if (
+        isinstance(row, dict)
+        and row.get("path")
+        and str(row["path"]) not in seen
+    ):
+      entries.append(f"- {row['path']} (planned; not found by preflight)")
+  if entries:
+    lines.append("Deliverables:\n" + "\n".join(entries[:40]))
+  if not lines:
+    return "The task finished; no worker summary was produced."
+  return (
+      "The worker did not return a summary; composed from the plan and"
+      " deliverables:\n\n" + "\n".join(lines)
+  )
+
+
+def compose_final(
+    *,
+    summary: str,
+    plan: Any,
+    manifest: dict[str, Any],
+    preflight: Any,
+    rounds: list[dict[str, Any]],
+    final_verify: dict[str, Any] | None,
+    unresolved: list[dict[str, Any]],
+    unverified_gaps: list[dict[str, Any]],
+    budget: Budget,
+) -> str:
+  """Composes the final message: worker summary plus a short verification note."""
+  worker_part = (summary or "").strip()
+  if not worker_part:
+    worker_part = fallback_summary(plan, manifest, preflight)
+  if not worker_part:
+    worker_part = "The task finished, but no summary was produced."
+  note = verification_note(
+      preflight, rounds, final_verify, unresolved, unverified_gaps, budget
+  )
+  if len(worker_part) + len(note) + 2 <= MAX_FINAL_CHARS:
+    return worker_part + "\n\n" + note
+  return worker_part[:MAX_FINAL_CHARS]
+
+
+async def safe_log(session: taskbridge.Session, text: str) -> None:
+  """Logs to the evaluator and stderr; logging never fails the task."""
+  try:
+    await session.log(text)
+  except taskbridge.Cancelled:
+    raise
+  except Exception:  # pylint: disable=broad-except
+    pass
+  print(f"[pele] {text[:500]}", file=sys.stderr, flush=True)
+
+
+async def run_verifier(
+    session: taskbridge.Session,
+    budget: Budget,
+    mcp_pool: Any,
+    *,
+    label: str,
+    until: float,
+    stop: float,
+    prompt: str,
+) -> tuple[str, str, list[dict[str, Any]]]:
+  """Runs one fresh, read-only verifier and parses its verdict.
+
+  Args:
+    session: Active task session.
+    budget: Shared effective budget.
+    mcp_pool: MCP registry discovered by the worker (shared, read-only filtered).
+    label: Human-readable label for logs ("round 1", "final re-check").
+    until: Seconds-remaining threshold at which the verifier wraps up.
+    stop: Seconds-remaining floor for its wrap-up call.
+    prompt: User message for the verifier.
+
+  Returns:
+    (status, raw_reply, gaps). status is "PASS", "gaps: N", "empty reply
+    (not verified)", or "error (...)".
+  """
+  model = role_model("verifier")
+  await safe_log(
+      session,
+      f"verifier {label}: start (model={model}, until={int(until)}s,"
+      f" left={int(max(0.0, budget.remaining()))}s)",
+  )
+  agent = Agent(
+      session,
+      role="verifier",
+      model=model,
+      budget=budget,
+      until=until,
+      stop=stop,
+      mcp=mcp_pool,
+      max_tool_rounds=VERIFIER_MAX_TOOL_ROUNDS,
+  )
+  try:
+    reply = await agent.run(prompt=prompt)
+  except taskbridge.Cancelled:
+    raise
+  except Exception as exc:  # pylint: disable=broad-except
+    traceback.print_exc()
+    print(
+        f"verifier failed: {type(exc).__name__}: {exc}",
+        file=sys.stderr,
+        flush=True,
+    )
+    await safe_log(
+        session,
+        f"verifier {label}: error {type(exc).__name__}: {clip(str(exc), 300)}",
+    )
+    return f"error ({type(exc).__name__})", "", []
+  reply = reply or ""
+  gaps = parse_verifier_reply(reply)
+  if not reply.strip():
+    status = "empty reply (not verified)"
+  elif gaps:
+    status = f"gaps: {len(gaps)}"
+  else:
+    status = "PASS"
+  detail = "" if not gaps else f" — {clip(reply, 800)}"
+  await safe_log(session, f"verifier {label}: {status}{detail}")
+  return status, reply, gaps
+
+
+# ===========================================================================
+# Task orchestration: plan/execute -> preflight -> verify -> repair -> re-verify
+# ===========================================================================
+
+
+async def run_task(
+    session: taskbridge.Session, task_started: float
+) -> str:
+  """Runs the full plan/execute/preflight/verify/repair loop for one task."""
+  budget = Budget(session)
+  verifier_model = role_model("verifier")
+  session_left = session.time_left()
+  left_text = (
+      "untimed" if session_left is None else f"{session_left:.0f}s"
+  )
+  await safe_log(
+      session,
+      f"start: model={MODEL}, verifier={verifier_model},"
+      f" workdir={session.workdir}, budget={budget.budget:.0f}s"
+      f" (target={budget.target:.0f}s, session_left={left_text}),"
+      f" mcp_servers={len(session.mcp_servers)}",
+  )
+
+  # --- Plan + execute: one worker conversation; it calls record_plan early.
+  worker_until = budget.share(WORKER_SHARE)
+  worker = Agent(
+      session,
+      role="worker",
+      budget=budget,
+      until=worker_until,
+      stop=wrap_floor(
+          worker_until, budget.share(VERIFY_SHARE), MIN_VERIFY_SEC
+      ),
+  )
+  summary = ""
+  worker_error: str | None = None
+  try:
+    summary = await worker.run()
+  except taskbridge.Cancelled:
+    raise
+  except Exception as exc:  # pylint: disable=broad-except
+    worker_error = f"{type(exc).__name__}: {exc}"
+    traceback.print_exc()
+    print(f"worker failed: {worker_error}", file=sys.stderr, flush=True)
+    await safe_log(session, f"worker failed: {clip(worker_error, 300)}")
+    summary = (session.final_message or "").strip()
+  summary = (summary or "").strip() or (session.final_message or "").strip()
+  mcp_pool = worker.mcp_pool
+  plan = worker.plan
+  manifest = build_manifest(session, plan, task_started)
+  plan_source = (
+      "plan"
+      if plan_deliverables(plan, manifest["workdir"])
+      else ("instruction-fallback" if manifest["deliverables"] else "none")
+  )
+  listed = ", ".join(
+      f"{entry['path']}({entry['kind']})"
+      for entry in manifest["deliverables"][:12]
+  )
+  await safe_log(
+      session,
+      f"plan: {plan_source}; deliverables={listed or '(none)'};"
+      f" instruction_paths={len(manifest['instruction_paths'])}"
+      + (f"; worker_error={clip(worker_error, 160)}" if worker_error else "")
+      + f"; elapsed={int(budget.elapsed())}s"
+      f" left={int(max(0.0, budget.remaining()))}s",
+  )
+
+  # --- Preflight / verify / repair loop (max 2 rounds).
+  rounds: list[dict[str, Any]] = []
+  preflight: dict[str, Any] | None = None
+  previous_gaps: list[dict[str, Any]] = []
+  unresolved: list[dict[str, Any]] = []
+  last_repaired_gaps: list[dict[str, Any]] = []
+  post_repair_verified = False
+  final_verify: dict[str, Any] | None = None
+  final_verify_gaps: list[dict[str, Any]] = []
+  need_preflight = True
+
+  for round_no in range(1, MAX_FIX_ROUNDS + 1):
+    # (a) Deterministic preflight first: missing/corrupt files are caught
+    # without spending verifier model calls.
+    if need_preflight:
+      preflight = await run_preflight(session, manifest, budget)
+      need_preflight = False
+    preflight_gap_list = preflight_gaps(preflight)
+
+    # (b) Fresh read-only verifier, when the budget can afford it.
+    v_until = verify_until(budget, round_no)
+    if round_no == 1:
+      v_min = MIN_VERIFY_SEC
+      v_stop = wrap_floor(
+          v_until, budget.share(REPAIR_SHARE), MIN_REPAIR_WORK_SEC
+      )
+    else:
+      v_min = MIN_RECHECK_SEC
+      v_stop = wrap_floor(
+          v_until, repair_until(budget, round_no), MIN_ROUND2_SEC
+      )
+    record: dict[str, Any] = {
+        "round": round_no,
+        "preflight": preflight_counts(preflight),
+        "verifier": "skipped (not enough time)",
+        "gaps": 0,
+        "repair": None,
+    }
+    verifier_gap_list: list[dict[str, Any]] = []
+    if budget.can_start(v_until, v_min):
+      prompt = build_verifier_prompt(
+          session,
+          plan,
+          summary,
+          preflight,
+          manifest,
+          previous_gaps=previous_gaps if round_no > 1 else None,
+      )
+      status, _reply, verifier_gap_list = await run_verifier(
+          session,
+          budget,
+          mcp_pool,
+          label=f"round {round_no}",
+          until=v_until,
+          stop=v_stop,
+          prompt=prompt,
+      )
+      record["verifier"] = status
+      post_repair_verified = True
+    else:
+      await safe_log(
+          session,
+          f"round {round_no}: verifier skipped"
+          f" (left={int(max(0.0, budget.remaining()))}s,"
+          f" needs {int(v_until + v_min)}s)",
+      )
+
+    # (c) Merge hard preflight failures and verifier gaps.
+    merged = merge_gaps(preflight_gap_list, verifier_gap_list)
+    record["gaps"] = len(merged)
+    if not merged:
+      rounds.append(record)
+      break
+
+    # (d/e) Repair on the worker's conversation with the repair deadline.
+    r_until = repair_until(budget, round_no)
+    if round_no == 1:
+      # A short repair is still better than none: round 1 only needs
+      # MIN_REPAIR_WORK_SEC of work before its deadline. Round 2 is the
+      # last-resort round and only starts with at least MIN_ROUND2_SEC left.
+      affordable = budget.remaining() - r_until >= MIN_REPAIR_WORK_SEC
+    else:
+      affordable = (
+          budget.remaining() >= MIN_ROUND2_SEC
+          and budget.remaining() > r_until + 5.0
+      )
+    if not affordable:
+      unresolved = merged
+      record["repair"] = "skipped (not enough time)"
+      rounds.append(record)
+      await safe_log(
+          session,
+          f"round {round_no}: repair skipped"
+          f" (left={int(max(0.0, budget.remaining()))}s;"
+          f" {len(merged)} gap(s) unresolved)",
+      )
+      break
+    if round_no == 1:
+      r_stop = wrap_floor(r_until, verify_until(budget, 2), MIN_RECHECK_SEC)
+    else:
+      r_stop = HARD_STOP_SEC
+    worker.until = r_until
+    worker.stop = r_stop
+    previous_gaps = merged
+    last_repaired_gaps = merged
+    post_repair_verified = False
+    need_preflight = True
+    await safe_log(
+        session,
+        f"round {round_no}: repair start with {len(merged)} gap(s);"
+        f" left={int(max(0.0, budget.remaining()))}s until={int(r_until)}s",
+    )
+    try:
+      new_summary = await worker.run(prompt=repair_prompt(merged, round_no))
+    except taskbridge.Cancelled:
+      raise
+    except Exception as exc:  # pylint: disable=broad-except
+      traceback.print_exc()
+      print(
+          f"repair failed: {type(exc).__name__}: {exc}",
+          file=sys.stderr,
+          flush=True,
+      )
+      await safe_log(
+          session,
+          f"round {round_no}: repair error {type(exc).__name__}:"
+          f" {clip(str(exc), 300)}",
+      )
+      record["repair"] = f"error ({type(exc).__name__})"
+      rounds.append(record)
+      unresolved = merged
+      break
+    if new_summary and new_summary.strip():
+      summary = new_summary.strip()
+    record["repair"] = "done"
+    rounds.append(record)
+    await safe_log(
+        session,
+        f"round {round_no}: repair done; summary {len(summary)} chars;"
+        f" left={int(max(0.0, budget.remaining()))}s",
+    )
+
+  # --- Final gate: refresh preflight after the last repair, optionally run a
+  # fresh re-verify (up to a third verifier call), then collect open gaps.
+  if need_preflight:
+    if budget.remaining() > 3.0:
+      preflight = await run_preflight(session, manifest, budget)
+    need_preflight = False
+  final_preflight_gaps = preflight_gaps(preflight)
+  if last_repaired_gaps and not post_repair_verified:
+    v_until = verify_until(budget, 2)
+    if budget.can_start(v_until, MIN_RECHECK_SEC):
+      prompt = build_verifier_prompt(
+          session,
+          plan,
+          summary,
+          preflight,
+          manifest,
+          previous_gaps=last_repaired_gaps,
+          final=True,
+      )
+      status, _reply, final_verify_gaps = await run_verifier(
+          session,
+          budget,
+          mcp_pool,
+          label="final re-check",
+          until=v_until,
+          stop=HARD_STOP_SEC,
+          prompt=prompt,
+      )
+      final_verify = {
+          "verifier": status,
+          "gaps": len(final_verify_gaps),
+      }
+      post_repair_verified = True
+    else:
+      await safe_log(
+          session,
+          "final re-verify skipped"
+          f" (left={int(max(0.0, budget.remaining()))}s)",
+      )
+  combined_final = merge_gaps(
+      final_preflight_gaps, final_verify_gaps if final_verify else []
+  )
+  if final_verify is not None:
+    unresolved = combined_final
+  else:
+    unresolved = merge_gaps(unresolved, final_preflight_gaps)
+  unverified_gaps = (
+      list(last_repaired_gaps)
+      if last_repaired_gaps and not post_repair_verified
+      else []
+  )
+  if not summary:
+    summary = (session.final_message or "").strip()
+  final = compose_final(
+      summary=summary,
+      plan=plan,
+      manifest=manifest,
+      preflight=preflight,
+      rounds=rounds,
+      final_verify=final_verify,
+      unresolved=unresolved,
+      unverified_gaps=unverified_gaps,
+      budget=budget,
+  )
+  if not final.strip():
+    final = "The task finished, but no summary was produced."
+  session.final_message = final
+  await safe_log(session, f"done: {clip(final, 400)}")
+  return final
+
+
 async def solve(session: taskbridge.Session) -> str:
-  """Runs `Agent` on `session` and returns the final answer.
+  """Runs the plan/verify/repair pipeline on `session` and returns the answer.
+
+  Never lets a harness bug crash a graded task: any exception is logged to
+  stderr and the best available summary (or a composed fallback) is returned.
 
   Args:
     session: Active task session.
 
   Returns:
-    The final summary string returned by the agent.
+    A non-empty final message string.
   """
+  task_started = time.time()
   print(
       f"task: workdir {session.workdir}, model {MODEL},"
+      f" verifier {role_model('verifier')},"
       f" {len(session.mcp_servers)} MCP server(s)",
       file=sys.stderr,
+      flush=True,
   )
-  return await Agent(session).run()
+  try:
+    return await run_task(session, task_started)
+  except taskbridge.Cancelled:
+    print("cancelled: returning the summary so far", file=sys.stderr, flush=True)
+    return (session.final_message or "").strip() or "(stopped: time is up)"
+  except Exception as exc:  # pylint: disable=broad-except
+    traceback.print_exc()
+    print(
+        f"harness error: {type(exc).__name__}: {exc}",
+        file=sys.stderr,
+        flush=True,
+    )
+    return (session.final_message or "").strip() or (
+        f"(the harness stopped early: {type(exc).__name__}:"
+        f" {clip(str(exc), 300)})"
+    )
 
 
 if __name__ == "__main__":

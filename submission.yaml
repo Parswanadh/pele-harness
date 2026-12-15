@@ -15,7 +15,7 @@
 # LOCAL DEV configuration only. The final submission switches model_api to the
 # chosen google-cloud/<id> model and removes model_base_url / local overrides.
 name: pele-harness
-model_api: openai-compatible/ple-worker
+model_api: openai-compatible/iceman-contributor-free
 model_base_url: https://llm.example.org/v1
 install: >-
   uv venv --python 3.12 /opt/harness/venv
