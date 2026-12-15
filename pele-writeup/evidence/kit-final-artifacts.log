@@ -1,0 +1,32 @@
+artifacts/: 11 of 29 dev tasks usable, 18 missing
+  warning  18 of 29 dev tasks have no folder and count 0: eor-review-corrections, foundation-strategy, data-center-site-model, engineers-estimate-check, footing-settlement-verification and 13 more
+  warning  the harness changed after these artifacts were made (changed since the run: README.md, pele-writeup/README.md, pele-writeup/check_wordcount.py, pele-writeup/evidence-schema.md, pele-writeup/evidence/failures.calibration.csv and 48 more): the reproduction run checks whether this harness gets similar scores
+  ok       data-hall-mep-routing  (1 file(s), 0.4 MiB)
+  ok       fire-test-validation-memo  (1 file(s), 0.6 MiB)
+  ok       data-hall-mep-routing-offset  (1 file(s), 0.5 MiB)
+  missing  eor-review-corrections
+  missing  foundation-strategy
+  ok       landscape-sheet-revision  (1 file(s), 0.5 MiB)
+  missing  data-center-site-model
+  missing  engineers-estimate-check
+  missing  footing-settlement-verification
+  missing  solar-supplemental-review
+  missing  solar-witness-test-package
+  ok       frame-extension-method  (1 file(s), 0.4 MiB)
+  missing  fire-solve-convergence
+  missing  les-mesh-resolution
+  ok       mv-conveyance-study  (1 file(s), 0.8 MiB)
+  ok       data-hall-device-takeoff  (1 file(s), 0.4 MiB)
+  ok       division-26-specifications  (1 file(s), 0.7 MiB)
+  missing  heat-rejection-life-cycle-cost
+  ok       cooling-water-flush-plan  (1 file(s), 0.5 MiB)
+  missing  wind-diaphragm-shear
+  ok       seismic-diaphragm-shear  (1 file(s), 0.5 MiB)
+  ok       roof-deck-design  (1 file(s), 0.6 MiB)
+  missing  fill-compaction-acceptance
+  missing  shoring-design-verification
+  missing  emergency-spillway-check
+  missing  pre-application-capacity-response
+  missing  permission-to-operate-memo
+  missing  backfeed-energization-reply
+  missing  lv-cable-sizing

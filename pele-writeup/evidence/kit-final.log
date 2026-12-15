@@ -1,0 +1,7 @@
+# kit validate (final entry, target model)
+ok: pele-harness, google-cloud/claude-opus-5-5 (Claude Opus 5.5); egress none
+
+# kit artifacts (final entry, target model; exit 0 = accepted)
+artifacts/: 11 of 29 dev tasks usable, 18 missing
+  warning  18 of 29 dev tasks have no folder and count 0: eor-review-corrections, foundation-strategy, data-center-site-model, engineers-estimate-check, footing-settlement-verification and 13 more
+  warning  the harness changed after these artifacts were made (changed since the run: README.md, pele-writeup/README.md, pele-writeup/check_wordcount.py, pele-writeup/evidence-schema.md, pele-writeup/evidence/failures.calibration.csv and 48 more): the reproduction run checks whether this harness gets similar scores
