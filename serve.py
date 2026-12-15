@@ -464,6 +464,7 @@ the read-only tools and quote what you find.
 - Review the preflight report: a warn is a hint to inspect; a fail is a gap.
 - You have about {minutes} minutes for this check; the time left is shown after the results of your tools.
 
+List only unresolved gaps; never list fixed items as gaps — if everything holds, reply exactly PASS. \
 If every requirement holds and every check is verified, reply with PASS (the single word) and nothing else. \
 Otherwise reply with a numbered list of gaps; for each gap give the requirement, the evidence (path:line or the \
 command and its output), and a concrete fix. Reply PASS only when there are zero gaps and zero unverified items."""
@@ -3636,6 +3637,108 @@ LABEL_RE = re.compile(
     r"(?i)\b(requirement|evidence|fix|expected|actual|problem|issue|finding|why)"
     r"\s*[:=]\s*"
 )
+# A numbered verifier item can recap an already-fixed gap (e.g.
+# "1. **[FIXED] G-01 / G-02 — deliverable exists ...** ... PASS"). Such recap
+# items are not open gaps and must not trigger a repair round.
+FIXED_STATUS_WORDS = r"(?:fixed|resolved|closed)"
+FIXED_ITEM_PREFIX_RE = re.compile(
+    r"^[*_`~>\s]*"
+    r"(?:"
+    r"\[" + FIXED_STATUS_WORDS + r"\]"
+    r"|\((?:" + FIXED_STATUS_WORDS + r")\)"
+    r"|" + FIXED_STATUS_WORDS + r"\b[*_`~]*\s*"
+    r"(?:(?:[:—–-]|$)|(?=(?:G-?\d+|Gap|Issue|Finding)\b))"
+    r")",
+    re.I,
+)
+FIXED_MARKER_RE = re.compile(
+    r"\[" + FIXED_STATUS_WORDS + r"\]|\((?:" + FIXED_STATUS_WORDS + r")\)",
+    re.I,
+)
+FIXED_STATUS_LINE_RE = re.compile(
+    r"(?im)^[ \t]*(?:[-*•][ \t]+)?(?:[*_`~]+[ \t]*)?(?:status|state)"
+    r"[ \t]*[:=][ \t]*(?:[*_`~]+[ \t]*)?"
+    + FIXED_STATUS_WORDS + r"\b"
+)
+FIXED_JSON_WORDS = frozenset({
+    "fixed", "resolved", "closed", "true", "yes", "1", "done", "complete",
+    "completed",
+})
+
+
+def is_fixed_verifier_item(body: str) -> bool:
+  """Returns whether a numbered verifier item explicitly marks a fixed gap.
+
+  Recognizes a leading ``[FIXED]``/``[RESOLVED]``/``[CLOSED]``,
+  ``(fixed)``/``(resolved)``/``(closed)``, ``FIXED:``/``FIXED —`` (with
+  optional markdown emphasis, also ``**FIXED** G-01 …``), a
+  ``Status: fixed`` / ``State: resolved`` line, and a bracket marker in the
+  item headline before the first ``—``, ``–``, `` - `` or ``:`` separator
+  (hyphens inside identifiers such as ``G-01`` do not count as separators).
+
+  Args:
+    body: Text of one numbered verifier item (number stripped).
+
+  Returns:
+    True when the item reports an already-fixed/resolved/closed gap.
+  """
+  text = (body or "").strip()
+  if not text:
+    return False
+  head = text.splitlines()[0].strip()
+  stripped = re.sub(r"^[*_`~>#\s]+", "", head)
+  if FIXED_ITEM_PREFIX_RE.match(stripped):
+    return True
+  if FIXED_STATUS_LINE_RE.search(text):
+    return True
+  marker = FIXED_MARKER_RE.search(head)
+  if not marker:
+    return False
+  cut = len(head)
+  for sep in ("—", "–", " - ", ":"):
+    pos = head.find(sep)
+    if 0 <= pos < cut:
+      cut = pos
+  for hyp in re.finditer(r"-", head):
+    pos = hyp.start()
+    if pos >= cut:
+      break
+    before = head[pos - 1] if pos > 0 else " "
+    after = head[pos + 1] if pos + 1 < len(head) else " "
+    if before.isalnum() and after.isalnum():
+      continue  # a hyphen inside an identifier (G-01) is not a separator
+    cut = pos
+    break
+  return marker.start() < cut
+
+
+def _fixed_value(value: Any) -> bool:
+  """Returns whether a JSON status/fixed value means fixed/resolved/closed."""
+  if value is True:
+    return True
+  return isinstance(value, str) and value.strip().lower() in FIXED_JSON_WORDS
+
+
+def is_fixed_json_gap(item: Any) -> bool:
+  """Returns whether a structured verifier gap entry marks itself fixed.
+
+  Checks `fixed`/`resolved`/`closed` flags and `status`/`state`/`resolution`/
+  `result`/`disposition` fields; `true`, "fixed", "resolved", "closed" (and
+  similar closed-state words) skip the entry.
+
+  Args:
+    item: One element of a JSON `gaps` list.
+
+  Returns:
+    True when the entry should not be treated as an open gap.
+  """
+  if not isinstance(item, dict):
+    return False
+  for key in ("fixed", "resolved", "closed", "status", "state", "resolution",
+              "result", "disposition"):
+    if _fixed_value(item.get(key)):
+      return True
+  return False
 
 
 def try_json_object(text: str) -> dict[str, Any] | None:
@@ -3694,6 +3797,8 @@ def gap_from_json(item: Any) -> dict[str, Any] | None:
     }
   if not isinstance(item, dict):
     return None
+  if is_fixed_json_gap(item):
+    return None
   requirement = (
       item.get("requirement")
       or item.get("description")
@@ -3735,8 +3840,14 @@ def split_numbered_items(text: str) -> list[str]:
   return items
 
 
-def gap_from_item(body: str) -> dict[str, Any]:
-  """Builds a gap from one numbered verifier item, extracting labels if present."""
+def gap_from_item(body: str) -> dict[str, Any] | None:
+  """Builds a gap from one numbered verifier item, extracting labels if present.
+
+  Returns None when the item explicitly reports a fixed/resolved/closed gap
+  (see `is_fixed_verifier_item`), so recap items never trigger a repair round.
+  """
+  if is_fixed_verifier_item(body):
+    return None
   labels: dict[str, str] = {}
   matches = list(LABEL_RE.finditer(body))
   for index, match in enumerate(matches):
@@ -3770,16 +3881,21 @@ def parse_verifier_reply(text: str) -> list[dict[str, Any]]:
   """Parses a verifier reply into gaps; an empty list means PASS/no gaps.
 
   Rules: an empty reply names no gaps; a JSON object with `gaps` (or
-  `verdict`/`checks`) is parsed structurally; a numbered list becomes one gap
-  per item; otherwise a reply containing PASS and no numbered list is treated
-  as PASS; anything else becomes one unstructured gap carrying the reply text
-  so the worker still sees it.
+  `verdict`/`checks`) is parsed structurally (`gaps` entries marked
+  fixed/resolved/closed are skipped; if every entry is fixed there are no
+  open gaps); a numbered list becomes one gap per item, except items
+  explicitly marked fixed/resolved/closed (e.g. `[FIXED]`, `**[FIXED] …**`,
+  `FIXED:`, `(fixed)`, `Status: fixed`) — if every listed item is fixed, the
+  reply is PASS only when it contains PASS and no negated PASS; otherwise a
+  reply containing PASS and no numbered list is treated as PASS; anything else
+  becomes one unstructured gap carrying the reply text so the worker still
+  sees it.
 
   Args:
     text: Raw verifier reply.
 
   Returns:
-    List of gap dictionaries (empty when the verifier reported PASS).
+    List of open gap dictionaries (empty when the verifier reported PASS).
   """
   body = visible(text or "").strip()
   if not body:
@@ -3787,11 +3903,16 @@ def parse_verifier_reply(text: str) -> list[dict[str, Any]]:
   data = try_json_object(body)
   if isinstance(data, dict):
     raw_gaps = data.get("gaps")
+    all_fixed_gaps = False
     if isinstance(raw_gaps, list) and raw_gaps:
       parsed = [gap_from_json(item) for item in raw_gaps]
       parsed = [gap for gap in parsed if gap]
       if parsed:
         return parsed
+      # Every structured gap was marked fixed/resolved/closed: no open gap
+      # remains (a stale GAPS verdict does not reopen them), but any
+      # unverified/failed checks are still surfaced below.
+      all_fixed_gaps = all(is_fixed_json_gap(item) for item in raw_gaps)
     verdict = str(data.get("verdict") or "").strip().upper()
     if verdict == "PASS":
       return []
@@ -3811,11 +3932,20 @@ def parse_verifier_reply(text: str) -> list[dict[str, Any]]:
     derived = [gap for gap in derived if gap]
     if derived:
       return derived
+    if all_fixed_gaps:
+      return []
     if verdict in ("GAPS", "FAIL", "FAILED", "REJECT", "REJECTED"):
       return [unstructured_gap(body)]
   items = split_numbered_items(body)
   if items:
-    return [gap_from_item(item) for item in items]
+    gaps = [
+        gap for gap in (gap_from_item(item) for item in items) if gap
+    ]
+    if gaps:
+      return gaps
+    # Every numbered item was explicitly marked fixed/resolved/closed: only a
+    # clean PASS (with no negated PASS) means there are no gaps; otherwise
+    # fall through to the general PASS / unstructured rules below.
   if PASS_RE.search(body) and not NOT_PASS_RE.search(body):
     return []
   return [unstructured_gap(body)]
@@ -4047,7 +4177,8 @@ def build_verifier_prompt(
         " each gap, state whether it is fixed and give the new evidence"
         " (path:line or command + output). Then check for regressions and any"
         " new gaps. If every previous gap is fixed and no new gap exists, reply"
-        " PASS; otherwise reply with a numbered list of the remaining gaps.",
+        " PASS; otherwise reply with a numbered list of the remaining gaps"
+        " (only unresolved ones; never list fixed items as gaps).",
         "",
     ]
   else:
@@ -4059,14 +4190,15 @@ def build_verifier_prompt(
   if final:
     sections += [
         "This is the final re-check after repair; there is no time for another"
-        " repair round, so report accurately whether each gap is now fixed and"
-        " any remaining or new gap.",
+        " repair round, so report accurately whether any gap is still open"
+        " (list only unresolved gaps; do not list fixed items as gaps) and any"
+        " new gap.",
         "",
     ]
   sections += [
       "Reply PASS only when every requirement holds and every check is"
-      " verified; otherwise reply with a numbered list of gaps, each with the"
-      " requirement, the evidence and a concrete fix."
+      " verified; otherwise reply with a numbered list of only the unresolved"
+      " gaps, each with the requirement, the evidence and a concrete fix."
   ]
   return "\n".join(sections)
 

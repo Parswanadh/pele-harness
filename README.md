@@ -46,7 +46,7 @@ fallback) and logs the traceback to stderr.
 | `taskbridge.py` | Serve-protocol implementation (verbatim from the sample submissions; do not fork). |
 | `submission.yaml` | Model declaration, build command, serve command, and `env` (owned outside this harness implementation; see config below). |
 | `tests/test_preflight.py` | 76 stdlib-only tests: valid/corrupt zip, docx/xlsx/pptx, pdf, ifc, py, json, csv, md placeholders, symlinks, missing files, 90/95 MiB limits, directory freshness, instruction paths, nested archive-member folding (zip and office), workdir-scan fallback, manifest errors, non-mutation. Proves corrupt inputs fail. |
-| `tests/test_budget.py` | 64 tests: effective budget math, wrap floors, phase thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, ablation switch parsing/plan gating/disabled-state note wording, worker nudge gating/scheduling/prompt text, archive-member flattening and instruction-path reconciliation, `record_plan` feedback notes, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe, final message composition, `harness.py` re-exports. |
+| `tests/test_budget.py` | 70 tests: effective budget math, wrap floors, phase thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, ablation switch parsing/plan gating/disabled-state note wording, worker nudge gating/scheduling/prompt text, archive-member flattening and instruction-path reconciliation, `record_plan` feedback notes, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe (incl. fixed/resolved recap filtering), final message composition, `harness.py` re-exports. |
 | `README.md` | This file. |
 
 Copied sample code keeps its Apache-2.0 header; the harness is Apache-2.0.
@@ -206,14 +206,25 @@ The worker keeps every mutating app tool so it can perform task-required
 actions (send mail, open/close cases, update trackers).
 
 The verifier's loop is bounded to 8 tool rounds and its own deadline; when it
-hits the limit or wraps up it is asked for a verdict without tools. Its reply
-is parsed as follows: empty reply → no actionable gaps (reported as "empty
-reply", not PASS); structured JSON with `gaps`/`verdict`/`checks` → parsed;
-numbered list → one gap per item (labels `requirement:`, `evidence:`, `fix:`
-are extracted when present); otherwise text containing `PASS` (and no negated
-PASS or gap list) → PASS; anything else → one unstructured gap carrying the
-report text. Verifier gaps and preflight failures are merged with rough
-dedupe and numbered `G-01...` for the repair prompt and final note.
+hits the limit or wraps up it is asked for a verdict without tools. The
+verifier is told: “List only unresolved gaps; never list fixed items as gaps —
+if everything holds, reply exactly PASS.” (re-check and final re-check prompts
+repeat that fixed items must not be listed as gaps). Its reply is parsed as
+follows: empty reply → no actionable gaps (reported as "empty reply", not
+PASS); structured JSON with `gaps`/`verdict`/`checks` → parsed, skipping `gaps`
+entries whose `status`/`state`/`fixed` field says fixed/resolved/closed/true
+(if every entry is fixed there are no open gaps); numbered list → one gap per
+item (labels `requirement:`, `evidence:`, `fix:` are extracted when present),
+**except** items explicitly marked fixed/resolved/closed — a leading
+`[FIXED]`/`[RESOLVED]`/`[CLOSED]`, `(fixed)`, `FIXED:`, `**FIXED** G-01 …`, a
+`Status: fixed`/`State: resolved` line, or a `[FIXED]` marker in the item
+headline before the first `—`/`-`/`:` separator. Those recap items are not
+open gaps; if every listed item is filtered, the reply is PASS only when it
+contains PASS with no negated PASS (otherwise it falls through to the
+unstructured-gap rule). Otherwise text containing `PASS` (and no negated PASS
+or gap list) → PASS; anything else → one unstructured gap carrying the report
+text. Verifier gaps and preflight failures are merged with rough dedupe and
+numbered `G-01...` for the repair prompt and final note.
 
 The verifier is told not to create or modify any file or app state. Bash
 cannot be hard-sandboxed without blocking the recomputation the verifier needs,
@@ -464,7 +475,7 @@ needed):
 ```bash
 python3 -m py_compile serve.py preflight.py harness.py tests/test_preflight.py tests/test_budget.py
 python3 tests/test_preflight.py     # 76 tests, ~10 s (includes 90/96 MiB fixtures)
-python3 tests/test_budget.py        # 64 tests, <1 s
+python3 tests/test_budget.py        # 70 tests, <1 s
 ```
 
 The preflight tests build fixtures in a temp directory and run the real

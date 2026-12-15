@@ -1292,6 +1292,179 @@ class VerifierParsingTests(unittest.TestCase):
     self.assertEqual(len(gaps), 1)
     self.assertIn("cannot mark this PASS", gaps[0]["requirement"])
 
+  def test_fixed_gap_recap_with_pass_is_pass(self) -> None:
+    # roof-deck-design host run (budget 1800): verifier round 2 listed the
+    # fixed preflight gap as a numbered item and then said PASS. That recap
+    # must not become an open gap (it previously triggered a repair round and
+    # a final re-verify).
+    reply = (
+        "Gaps\n"
+        "1. **[FIXED] G-01 / G-02 — deliverable exists at required path"
+        " (preflight pass)**\n"
+        "   - Requirement: `output/submission.zip` must exist as a regular"
+        " file at the required path; zip must contain the 4 required root"
+        " members.\n"
+        "   - Evidence: `ls -la` shows `submission.zip` (25,938 bytes);"
+        " `unzip -l` confirmed root members.\n"
+        "   - Fix: none needed.\n"
+        "\n"
+        "No contradicting evidence observed in sampled checks.\n"
+        "\n"
+        "PASS"
+    )
+    self.assertEqual(serve.parse_verifier_reply(reply), [])
+    # The recap item itself is dropped, not turned into an unstructured gap.
+    self.assertIsNone(serve.gap_from_item(
+        "**[FIXED] G-01 / G-02 — deliverable exists at required path"
+        " (preflight pass)**\n- Requirement: x"
+    ))
+
+  def test_fixed_marker_variants_are_not_gaps(self) -> None:
+    items = [
+        "1. [FIXED] G-01 — deliverable exists\n   - Requirement: x",
+        "1. **[RESOLVED] G-01 — deliverable exists**\n   - Requirement: x",
+        "1. [RESOLVED] G-01 — deliverable exists\n   - Requirement: x",
+        "1. FIXED: G-01 — deliverable exists\n   - Requirement: x",
+        "1. (fixed) G-01 — deliverable exists\n   - Requirement: x",
+        "1. **FIXED** G-01 — deliverable exists\n   - Requirement: x",
+        "1. **G-01 / G-02 [FIXED] — deliverable exists**\n   - Requirement: x",
+        "1. G-01 — deliverable exists\n   - Status: fixed\n   - Requirement: x",
+        "1. G-01 [FIXED]: deliverable exists\n   - Requirement: x",
+    ]
+    for item in items:
+      self.assertEqual(
+          serve.parse_verifier_reply(item + "\n\nPASS"), [], item
+      )
+      self.assertTrue(
+          serve.is_fixed_verifier_item(item.split(". ", 1)[1]), item
+      )
+    # An open item is not mistaken for a fixed one.
+    self.assertFalse(serve.is_fixed_verifier_item(
+        "G-01 — deliverable exists\n   - Requirement: x"
+    ))
+    self.assertFalse(serve.is_fixed_verifier_item(
+        "Fixed supports are missing from the model"
+    ))
+
+  def test_fixed_all_items_without_clean_pass_is_not_silently_pass(self) -> None:
+    # No PASS at all: the reply is not a clean pass, so it stays a gap for
+    # the worker/verifier to resolve rather than being dropped.
+    reply = "1. [FIXED] G-01 — deliverable exists\n   - Requirement: x"
+    self.assertEqual(len(serve.parse_verifier_reply(reply)), 1)
+    # Negated PASS with only fixed items remains a gap too.
+    progress = "I cannot mark this PASS: 1. [FIXED] G-01 — waiting on report"
+    self.assertEqual(len(serve.parse_verifier_reply(progress)), 1)
+
+  def test_mixed_fixed_and_open_gaps_returns_only_open(self) -> None:
+    reply = (
+        "Gaps\n"
+        "1. **[FIXED] G-01 / G-02 — deliverable exists (preflight pass)**\n"
+        "   - Requirement: submission.zip exists\n"
+        "   - Evidence: ls shows it\n"
+        "   - Fix: none needed\n"
+        "2. requirement: deck_design.xlsx is missing the Uplift row\n"
+        "   evidence: openpyxl shows no Uplift row in the Zones sheet\n"
+        "   fix: add the Uplift row and recompute\n"
+        "\n"
+        "PASS"
+    )
+    gaps = serve.parse_verifier_reply(reply)
+    self.assertEqual(len(gaps), 1)
+    self.assertIn("Uplift row", gaps[0]["requirement"])
+    self.assertNotIn("submission.zip", gaps[0]["requirement"])
+    # A fixed item after the open gap is dropped too.
+    reply2 = (
+        "1. requirement: roof_deck_plan.dxf lacks member labels\n"
+        "   evidence: dxf text dump has no member ids\n"
+        "   fix: add member labels\n"
+        "2. **[FIXED] G-02 — zip members present**\n"
+        "   - Requirement: four root members\n"
+        "   - Evidence: unzip -l\n"
+    )
+    gaps2 = serve.parse_verifier_reply(reply2)
+    self.assertEqual(len(gaps2), 1)
+    self.assertIn("member labels", gaps2[0]["requirement"])
+
+  def test_json_fixed_gaps_are_skipped(self) -> None:
+    reply = json.dumps({
+        "verdict": "GAPS",
+        "gaps": [
+            {"requirement": "G-01 deliverable exists", "status": "fixed",
+             "evidence": "ls shows submission.zip"},
+            {"requirement": "G-02 zip members", "state": "resolved",
+             "evidence": "unzip -l shows 4 members"},
+            {"requirement": "G-03 fixed flag", "fixed": True,
+             "evidence": "checked"},
+            {"requirement": "deck_design.xlsx missing Uplift row",
+             "status": "open",
+             "evidence": "openpyxl shows no Uplift row", "fix": "add it"},
+        ],
+    })
+    gaps = serve.parse_verifier_reply(reply)
+    self.assertEqual(len(gaps), 1)
+    self.assertIn("Uplift row", gaps[0]["requirement"])
+    # All gaps fixed -> no open gaps, even with a stale GAPS verdict.
+    all_fixed = json.dumps({
+        "verdict": "GAPS",
+        "gaps": [
+            {"requirement": "G-01", "status": "fixed"},
+            {"requirement": "G-02", "state": "resolved"},
+            {"requirement": "G-03", "status": "closed"},
+            {"requirement": "G-04", "fixed": True},
+        ],
+    })
+    self.assertEqual(serve.parse_verifier_reply(all_fixed), [])
+    # All gaps fixed, but an unverified check still surfaces as an open gap.
+    mixed_checks = json.dumps({
+        "verdict": "GAPS",
+        "gaps": [{"requirement": "G-01", "status": "fixed",
+                  "evidence": "ls shows it"}],
+        "checks": [
+            {"requirement": "uplift load case", "status": "unverified",
+             "evidence": "could not recompute"},
+        ],
+    })
+    gaps = serve.parse_verifier_reply(mixed_checks)
+    self.assertEqual(len(gaps), 1)
+    self.assertIn("uplift load case", gaps[0]["requirement"])
+    # Fixed entries are skipped by gap_from_json; open entries still parse.
+    self.assertIsNone(serve.gap_from_json(
+        {"requirement": "G-01", "status": "fixed"}
+    ))
+    self.assertIsNone(serve.gap_from_json(
+        {"requirement": "G-01", "fixed": True}
+    ))
+    self.assertIsNotNone(serve.gap_from_json(
+        {"requirement": "G-01", "status": "open", "fixed": False}
+    ))
+    # Existing JSON PASS behavior is unchanged.
+    self.assertEqual(
+        serve.parse_verifier_reply(
+            '{"verdict": "PASS", "checks": [], "gaps": []}'
+        ),
+        [],
+    )
+
+  def test_verifier_prompt_says_only_unresolved_gaps(self) -> None:
+    prompt = serve.Agent(FakeSession(4000), role="verifier").system_prompt("")
+    self.assertIn(
+        "List only unresolved gaps; never list fixed items as gaps — if"
+        " everything holds, reply exactly PASS.",
+        prompt,
+    )
+    session = FakeSession(workdir="/app", instruction="Write /app/files/m.md.")
+    manifest = serve.build_manifest(session, None, 1.0)
+    recheck = serve.build_verifier_prompt(
+        session, None, "fixed it", None, manifest,
+        previous_gaps=[{
+            "id": "G-01", "source": "verifier", "severity": "hard",
+            "requirement": "x", "evidence": "y", "fix": "z", "raw": "",
+        }],
+        final=True,
+    )
+    self.assertIn("never list fixed items as gaps", recheck)
+    self.assertIn("do not list fixed items as gaps", recheck)
+
   def test_unstructured_gap(self) -> None:
     gaps = serve.parse_verifier_reply(
         "The numbers do not add up; the memo says 12 but the sheet says 13."
