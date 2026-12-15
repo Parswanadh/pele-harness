@@ -32,6 +32,7 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -211,68 +212,173 @@ class BudgetTests(unittest.TestCase):
     self.assertEqual(serve.Budget(FakeSession(600), target=3600).budget, 570)
     self.assertEqual(serve.Budget(FakeSession(420), target=3600).budget, 390)
 
+  def test_phase_shares_v2(self) -> None:
+    # 60-min target: worker 36 min (60%), verifier 6 min work, repair round 1
+    # ~10.8 min work / ~14.5 min including wrap-up, round 2 ~3 min.
+    self.assertEqual(serve.WORKER_SHARE, 0.40)
+    self.assertEqual(serve.VERIFY_SHARE, 0.30)
+    self.assertEqual(serve.REPAIR_SHARE, 0.12)
+    self.assertEqual(serve.REVERIFY_SHARE, 0.05)
+    self.assertEqual(serve.MIN_REPAIR_WORK_SEC, 90.0)
+    self.assertEqual(serve.MIN_ROUND2_SEC, 90.0)
+    self.assertEqual(serve.FINAL_MARGIN_SEC, 15.0)
+    self.assertEqual(serve.HARD_STOP_SEC, 30.0)
+    b = FixedBudget(3600, 3600)
+    self.assertEqual(b.share(serve.WORKER_SHARE), 1440)
+    self.assertEqual(b.share(serve.VERIFY_SHARE), 1080)
+    self.assertEqual(b.share(serve.REPAIR_SHARE), 432)
+    self.assertEqual(serve.verify_until(b, 2), 180)
+    self.assertEqual(serve.repair_until(b, 1), 432)
+    # Worker work phase: 3600 - 1440 = 2160 s = 36 min.
+    self.assertEqual(3600 - b.share(serve.WORKER_SHARE), 2160)
+
   def test_wrap_floor_math(self) -> None:
-    # Default 60-min task: worker summary stops at 615s (leaves verify room).
-    self.assertEqual(serve.wrap_floor(1008, 540, 75), 615)
-    # First verifier summary stops at 306s (leaves repair room).
-    self.assertEqual(serve.wrap_floor(540, 216, 90), 306)
-    # Second verifier summary only guarantees the hard stop.
-    self.assertEqual(serve.wrap_floor(108, 45, 90), 30)
+    # Default 60-min task: worker summary stops at 1155s (leaves verify room).
+    self.assertEqual(serve.wrap_floor(1440, 1080, 75), 1155)
+    # First verifier summary stops at 522s (leaves repair room).
+    self.assertEqual(serve.wrap_floor(1080, 432, 90), 522)
+    # Repair round 1 summary stops at 210s (leaves re-verify room).
+    self.assertEqual(serve.wrap_floor(432, 180, 30), 210)
+    # Second verifier summary stops at 135s (leaves repair-2 room).
+    self.assertEqual(serve.wrap_floor(180, 45, 90), 135)
     # No next stage: hard stop.
     self.assertEqual(serve.wrap_floor(100, None), 30)
     # Short budgets fall back to the hard stop when the next window cannot fit.
-    self.assertEqual(serve.wrap_floor(168, 90, 75), 30)
-    self.assertEqual(serve.wrap_floor(336, 180, 75), 255)
+    self.assertEqual(serve.wrap_floor(240, 180, 75), 30)
+    self.assertEqual(serve.wrap_floor(720, 540, 75), 615)
+    self.assertEqual(serve.wrap_floor(960, 720, 75), 795)
 
   def test_phase_thresholds_scale_with_budget(self) -> None:
     b3600 = FixedBudget(3600, 3600)
-    self.assertEqual(serve.verify_until(b3600, 1), 540)
-    self.assertEqual(serve.verify_until(b3600, 2), 108)
-    self.assertEqual(serve.repair_until(b3600, 1), 216)
+    self.assertEqual(serve.verify_until(b3600, 1), 1080)
+    self.assertEqual(serve.verify_until(b3600, 2), 180)
+    self.assertEqual(serve.repair_until(b3600, 1), 432)
     self.assertEqual(serve.repair_until(b3600, 2), 45)
+    b2400 = FixedBudget(2400, 2400)
+    self.assertEqual(serve.verify_until(b2400, 1), 720)
+    self.assertEqual(serve.verify_until(b2400, 2), 120)
+    self.assertEqual(serve.repair_until(b2400, 1), 288)
+    b1800 = FixedBudget(1800, 1800)
+    self.assertEqual(serve.verify_until(b1800, 1), 540)
+    self.assertEqual(serve.verify_until(b1800, 2), 90)
+    self.assertEqual(serve.repair_until(b1800, 1), 216)
     b570 = FixedBudget(570, 570)
-    self.assertAlmostEqual(serve.verify_until(b570, 1), 85.5)
+    self.assertAlmostEqual(serve.verify_until(b570, 1), 171.0)
     self.assertEqual(serve.verify_until(b570, 2), 45)
-    self.assertAlmostEqual(serve.repair_until(b570, 1), 34.2)
+    self.assertAlmostEqual(serve.repair_until(b570, 1), 68.4)
     self.assertEqual(serve.repair_until(b570, 2), 45)
     b420 = FixedBudget(420, 420)
-    self.assertAlmostEqual(serve.verify_until(b420, 1), 63.0)
+    self.assertAlmostEqual(serve.verify_until(b420, 1), 126.0)
     self.assertEqual(serve.verify_until(b420, 2), 45)
+    b900 = FixedBudget(900, 900)
+    self.assertEqual(serve.verify_until(b900, 1), 270)
+    self.assertEqual(serve.repair_until(b900, 1), 108)
 
   def test_verifier_start_gating(self) -> None:
-    # B=600: worker wraps at 0.28*B = 168s remaining; verify_until=90;
-    # 168 - 90 = 78 >= 75, so a first verifier can start.
-    b600 = FixedBudget(600, 168)
-    self.assertTrue(b600.can_start(serve.verify_until(b600, 1), serve.MIN_VERIFY_SEC))
-    # B=570 (smoke): worker wraps at 159.6s; 159.6 - 85.5 = 74.1 < 75 -> skip.
-    b570 = FixedBudget(570, 0.28 * 570)
+    # First verifier starts only with verify_until + 75 s left.
+    # B=3600: worker wrap threshold 1440, wrap-up floor 1155; 1155 - 1080 =
+    # 75 >= 75 -> a first verifier can start even from the worker's wrap floor.
+    b3600 = FixedBudget(3600, 3600)
+    self.assertTrue(
+        FixedBudget(3600, 1155).can_start(
+            serve.verify_until(b3600, 1), serve.MIN_VERIFY_SEC
+        )
+    )
+    self.assertFalse(
+        FixedBudget(3600, 1140).can_start(
+            serve.verify_until(b3600, 1), serve.MIN_VERIFY_SEC
+        )
+    )
+    # B=600: worker wraps at 0.40*B = 240 s; verify_until = 180; 240 - 180 = 60
+    # < 75 -> skipped if the worker runs to its wrap threshold. An early
+    # finish with 300 s left can start it (300 - 180 = 120 >= 75).
+    b600 = FixedBudget(600, 240)
+    self.assertFalse(
+        b600.can_start(serve.verify_until(b600, 1), serve.MIN_VERIFY_SEC)
+    )
+    early600 = FixedBudget(600, 300)
+    self.assertTrue(
+        early600.can_start(
+            serve.verify_until(early600, 1), serve.MIN_VERIFY_SEC
+        )
+    )
+    # B=570 (kit smoke): worker wraps at 228 s; 228 - 171 = 57 < 75 -> skip.
+    b570 = FixedBudget(570, 228)
     self.assertFalse(
         b570.can_start(serve.verify_until(b570, 1), serve.MIN_VERIFY_SEC)
     )
-    # B=3600 after verify wraps at 540: repair needs 540 - 216 = 324 >= 60.
-    b3600 = FixedBudget(3600, 540)
+    # It can start once at least 171 + 75 = 246 s remain.
     self.assertTrue(
-        b3600.can_start(serve.repair_until(b3600, 1), serve.MIN_REPAIR_WORK_SEC)
+        FixedBudget(570, 246).can_start(171, serve.MIN_VERIFY_SEC)
     )
-    # A full 240 s verifier wrap-up call leaves 300s; 300 - 216 = 84 s of
-    # repair work, which is still >= MIN_REPAIR_WORK_SEC (60), so round 1
-    # repair runs rather than stranding a correct-but-unverified gap.
-    late = FixedBudget(3600, 300)
-    self.assertTrue(
-        late.can_start(serve.repair_until(late, 1), serve.MIN_REPAIR_WORK_SEC)
-    )
-    # With only 270s left, 270 - 216 = 54 s < 60 -> repair round 1 is skipped.
-    too_late = FixedBudget(3600, 270)
+    # B=420 (kit MCP): worker wraps at 168 s; 168 - 126 = 42 < 75.
+    b420 = FixedBudget(420, 168)
     self.assertFalse(
-        too_late.can_start(serve.repair_until(too_late, 1),
-                           serve.MIN_REPAIR_WORK_SEC)
+        b420.can_start(serve.verify_until(b420, 1), serve.MIN_VERIFY_SEC)
     )
-    # Short smoke-like budget (B=210, mock smoke): at left=100 the repair
-    # deadline is 0.06*210 = 12.6s, leaving 87.4s >= 60 -> repair can run.
-    short = FixedBudget(210, 100)
+    # Repair round 1: affordable when remaining >= repair_until + 90 s.
+    # B=3600: repair_until = 432 -> needs remaining >= 522.
+    b3600 = FixedBudget(3600, 3600)
     self.assertTrue(
-        short.can_start(serve.repair_until(short, 1),
-                        serve.MIN_REPAIR_WORK_SEC)
+        FixedBudget(3600, 540).can_start(
+            serve.repair_until(b3600, 1), serve.MIN_REPAIR_WORK_SEC
+        )
+    )
+    self.assertTrue(
+        FixedBudget(3600, 522).can_start(
+            serve.repair_until(b3600, 1), serve.MIN_REPAIR_WORK_SEC
+        )
+    )
+    self.assertFalse(
+        FixedBudget(3600, 520).can_start(
+            serve.repair_until(b3600, 1), serve.MIN_REPAIR_WORK_SEC
+        )
+    )
+    # B=1800: repair_until = 216 -> needs remaining >= 306 (the verifier's
+    # wrap floor is 306; even a slow verifier summary leaves exactly 90 s).
+    b1800 = FixedBudget(1800, 1800)
+    self.assertEqual(serve.repair_until(b1800, 1), 216)
+    self.assertEqual(serve.wrap_floor(540, 216, 90), 306)
+    self.assertTrue(
+        FixedBudget(1800, 540).can_start(
+            serve.repair_until(b1800, 1), serve.MIN_REPAIR_WORK_SEC
+        )
+    )
+    self.assertTrue(
+        FixedBudget(1800, 306).can_start(
+            serve.repair_until(b1800, 1), serve.MIN_REPAIR_WORK_SEC
+        )
+    )
+    self.assertFalse(
+        FixedBudget(1800, 300).can_start(
+            serve.repair_until(b1800, 1), serve.MIN_REPAIR_WORK_SEC
+        )
+    )
+    # B=2400: repair_until = 288 -> needs remaining >= 378.
+    b2400 = FixedBudget(2400, 2400)
+    self.assertTrue(
+        FixedBudget(2400, 378).can_start(
+            serve.repair_until(b2400, 1), serve.MIN_REPAIR_WORK_SEC
+        )
+    )
+    self.assertFalse(
+        FixedBudget(2400, 360).can_start(
+            serve.repair_until(b2400, 1), serve.MIN_REPAIR_WORK_SEC
+        )
+    )
+    # Short mock smoke budget (B=210): repair_until = 25.2; needs remaining
+    # >= 115.2. At left=120 repair can run; at left=100 it is skipped.
+    short = FixedBudget(210, 120)
+    self.assertTrue(
+        short.can_start(
+            serve.repair_until(short, 1), serve.MIN_REPAIR_WORK_SEC
+        )
+    )
+    too_late_short = FixedBudget(210, 100)
+    self.assertFalse(
+        too_late_short.can_start(
+            serve.repair_until(too_late_short, 1), serve.MIN_REPAIR_WORK_SEC
+        )
     )
 
   def test_second_repair_requires_90s(self) -> None:
@@ -599,21 +705,81 @@ class AblationTests(unittest.TestCase):
     self.assertIn("G-01", note)
 
 
+class CheckpointSession(FakeSession):
+  """FakeSession with a real temp workdir and subprocess exec.
+
+  Used by the checkpoint-preflight tests: worker paths resolve directly under
+  `workdir`, and `/tmp/ple_*` scratch files map into a private temp dir so the
+  real `preflight.py` runs via `python3` exactly as in the task container.
+  """
+
+  def __init__(self, workdir: str, *, instruction: str = "", left=None):
+    super().__init__(left, workdir=workdir, instruction=instruction)
+    self._tmp = tempfile.mkdtemp(prefix="ple-nudge-tmp-")
+    self.exec_calls = 0
+
+  def cleanup(self) -> None:
+    shutil.rmtree(self._tmp, ignore_errors=True)
+
+  def _map(self, path: str) -> str:
+    if path == self.workdir or path.startswith(self.workdir + "/"):
+      return path
+    if path.startswith("/tmp/"):
+      return os.path.join(self._tmp, os.path.basename(path))
+    return os.path.join(self.workdir, path)
+
+  async def write_file(self, path, data, append=False):
+    local = self._map(path)
+    os.makedirs(os.path.dirname(local), exist_ok=True)
+    with open(local, "ab" if append else "wb") as handle:
+      handle.write(data.encode() if isinstance(data, str) else data)
+    return os.path.getsize(local)
+
+  async def read_file(self, path):
+    with open(self._map(path), "rb") as handle:
+      return handle.read()
+
+  async def exec(self, command, timeout_sec=120):
+    self.exec_calls += 1
+    cmd = command.replace("/tmp/ple_", os.path.join(self._tmp, "ple_"))
+    proc = subprocess.run(
+        ["bash", "-c", cmd], cwd=self.workdir, capture_output=True, text=True,
+        timeout=30,
+    )
+    return {
+        "exit_code": proc.returncode,
+        "output": ((proc.stdout or "") + (proc.stderr or ""))[-100000:],
+        "truncated": False,
+        "timed_out": False,
+    }
+
+
 class WorkerNudgeTests(unittest.TestCase):
   """Worker checkpoint-nudge scheduling, gating, and prompt text."""
 
   def setUp(self) -> None:
-    self._saved_env = os.environ.get("WORKER_NUDGE")
+    self._saved_env = {
+        name: os.environ.get(name)
+        for name in ("WORKER_NUDGE", "CHECKPOINT_PREFLIGHT")
+    }
     self._saved_ablation = dict(serve.ABLATION)
     os.environ.pop("WORKER_NUDGE", None)
+    os.environ.pop("CHECKPOINT_PREFLIGHT", None)
     serve.ABLATION = serve.parse_ablation({})
 
   def tearDown(self) -> None:
     serve.ABLATION = self._saved_ablation
-    if self._saved_env is None:
-      os.environ.pop("WORKER_NUDGE", None)
-    else:
-      os.environ["WORKER_NUDGE"] = self._saved_env
+    for name, value in self._saved_env.items():
+      if value is None:
+        os.environ.pop(name, None)
+      else:
+        os.environ[name] = value
+
+  def test_nudge_schedule_constants_v2(self) -> None:
+    self.assertEqual(serve.NUDGE_FRACTIONS, (0.45, 0.65))
+    self.assertEqual(serve.NUDGE_ROUNDS, (20, 40))
+    self.assertEqual(serve.NUDGE_MIN_LEAD_SEC, 20.0)
+    self.assertEqual(serve.CHECKPOINT_PREFLIGHT_MIN_REMAINING_SEC, 45.0)
 
   def test_worker_nudge_gating(self) -> None:
     self.assertTrue(serve.worker_nudge_enabled("worker", {}))
@@ -640,14 +806,15 @@ class WorkerNudgeTests(unittest.TestCase):
     os.environ.pop("WORKER_NUDGE")
 
   def test_plan_from_work_allocation_not_wall_clock(self) -> None:
-    plan = serve.worker_nudge_plan(3600, 1008)
-    self.assertEqual(plan["allocation"], 2592)
+    # B=3600 with WORKER_SHARE=0.40: worker until 1440 -> allocation 2160.
+    plan = serve.worker_nudge_plan(3600, 1440)
+    self.assertEqual(plan["allocation"], 2160)
     self.assertEqual(
         [c["kind"] for c in plan["checkpoints"]],
         ["checkpoint", "final_stretch"],
     )
-    self.assertAlmostEqual(plan["checkpoints"][0]["elapsed"], 0.45 * 2592)
-    self.assertAlmostEqual(plan["checkpoints"][1]["elapsed"], 0.75 * 2592)
+    self.assertAlmostEqual(plan["checkpoints"][0]["elapsed"], 0.45 * 2160)
+    self.assertAlmostEqual(plan["checkpoints"][1]["elapsed"], 0.65 * 2160)
     self.assertEqual(
         [c["rounds"] for c in plan["checkpoints"]], [20, 40]
     )
@@ -658,18 +825,18 @@ class WorkerNudgeTests(unittest.TestCase):
     small = serve.worker_nudge_plan(120, 33.6)
     self.assertAlmostEqual(small["allocation"], 86.4)
     self.assertAlmostEqual(small["checkpoints"][0]["elapsed"], 0.45 * 86.4)
-    self.assertAlmostEqual(small["checkpoints"][1]["elapsed"], 0.75 * 86.4)
+    self.assertAlmostEqual(small["checkpoints"][1]["elapsed"], 0.65 * 86.4)
 
   def test_due_triggers_time_or_tool_rounds(self) -> None:
-    plan = serve.worker_nudge_plan(3600, 1008)
+    plan = serve.worker_nudge_plan(3600, 1440)
     self.assertEqual(serve.worker_nudge_due(plan, 0.0, 0, 3600), [])
-    # 45% of the 2592 s allocation: elapsed 1166.4 s, work_left 1425.6 s
-    # (23.76 -> 24 minutes).
-    elapsed = 0.45 * 2592
+    # 45% of the 2160 s allocation: elapsed 972 s, work_left 1188 s
+    # (19.8 -> 20 minutes).
+    elapsed = 0.45 * 2160
     due = serve.worker_nudge_due(plan, elapsed, 0, 3600 - elapsed)
     self.assertEqual([d["kind"] for d in due], ["checkpoint"])
     self.assertIn(
-        "Checkpoint: about 24 minutes of your work phase remain.",
+        "Checkpoint: about 20 minutes of your work phase remain.",
         due[0]["message"],
     )
     self.assertIn(
@@ -682,17 +849,18 @@ class WorkerNudgeTests(unittest.TestCase):
     # Round trigger: 20 tool rounds fires the 45% nudge with no elapsed time.
     due = serve.worker_nudge_due(plan, 0.0, 20, 3600)
     self.assertEqual([d["kind"] for d in due], ["checkpoint"])
-    self.assertEqual(due[0]["work_left"], 2592)
+    self.assertEqual(due[0]["work_left"], 2160)
     self.assertEqual(serve.worker_nudge_due(plan, 0.0, 19, 3600), [])
     # One-time each: once fired, the checkpoint is not due again.
     plan["fired"][0] = True
     self.assertEqual(serve.worker_nudge_due(plan, 0.0, 25, 3600), [])
-    # 75% time trigger (45% already fired), work_left 648 s -> 11 minutes.
-    elapsed = 0.75 * 2592
+    # 65% time trigger (45% already fired): elapsed 1404 s, work_left 756 s
+    # (12.6 -> 13 minutes).
+    elapsed = 0.65 * 2160
     due = serve.worker_nudge_due(plan, elapsed, 0, 3600 - elapsed)
     self.assertEqual([d["kind"] for d in due], ["final_stretch"])
     self.assertIn(
-        "Final stretch: about 11 minutes remain for your work.",
+        "Final stretch: about 13 minutes remain for your work.",
         due[0]["message"],
     )
     self.assertIn(
@@ -700,35 +868,44 @@ class WorkerNudgeTests(unittest.TestCase):
         " fix the most important gaps first.",
         due[0]["message"],
     )
-    # Round trigger: 40 tool rounds fires the 75% nudge when 45% is fired.
+    # Round trigger: 40 tool rounds fires the final-stretch nudge when 45% is
+    # fired.
     due = serve.worker_nudge_due(plan, 0.0, 40, 3600)
     self.assertEqual([d["kind"] for d in due], ["final_stretch"])
 
   def test_late_checks_are_skipped_on_short_budgets(self) -> None:
-    # B=100 s, floor 30 s -> allocation 70 s. At 45% (elapsed 31.5 s) there are
-    # 38.5 s of work left, so the checkpoint nudge is usable.
-    plan = serve.worker_nudge_plan(100, 30)
-    elapsed = 0.45 * 70
-    due = serve.worker_nudge_due(plan, elapsed, 0, 100 - elapsed)
+    # B=80 s, floor 30 s -> allocation 50 s. At 45% (elapsed 22.5 s) there are
+    # 27.5 s of work left, so the checkpoint nudge is usable.
+    plan = serve.worker_nudge_plan(80, 30)
+    elapsed = 0.45 * 50
+    due = serve.worker_nudge_due(plan, elapsed, 0, 80 - elapsed)
     self.assertEqual([d["kind"] for d in due], ["checkpoint"])
     selected = serve.select_worker_nudge(due)
     self.assertEqual(selected["chosen"]["kind"], "checkpoint")
     self.assertEqual(selected["skipped"], [])
-    # At 75% (elapsed 52.5 s) only 17.5 s remain before the wrap floor, which
-    # is below NUDGE_MIN_LEAD_SEC (20 s): the nudge is dropped. The 45%
-    # checkpoint fired earlier in this scenario.
+    # At 65% (elapsed 32.5 s) only 17.5 s remain before the wrap floor, below
+    # NUDGE_MIN_LEAD_SEC (20 s): the nudge is dropped. The 45% checkpoint
+    # fired earlier in this scenario.
     plan["fired"][0] = True
-    elapsed = 0.75 * 70
-    due = serve.worker_nudge_due(plan, elapsed, 0, 100 - elapsed)
+    elapsed = 0.65 * 50
+    due = serve.worker_nudge_due(plan, elapsed, 0, 80 - elapsed)
     self.assertEqual([d["kind"] for d in due], ["final_stretch"])
     self.assertLess(due[0]["work_left"], serve.NUDGE_MIN_LEAD_SEC)
     selected = serve.select_worker_nudge(due)
     self.assertIsNone(selected["chosen"])
     self.assertEqual([d["kind"] for d in selected["skipped"]],
                      ["final_stretch"])
+    # B=60 s: allocation 30 s; 45% leaves 16.5 s and 65% leaves 10.5 s, both
+    # below the 20 s lead -> no nudge is appended.
+    tiny = serve.worker_nudge_plan(60, 30)
+    due = serve.worker_nudge_due(tiny, 0.65 * 30, 0, 60 - 0.65 * 30)
+    self.assertEqual([d["kind"] for d in due], ["checkpoint", "final_stretch"])
+    selected = serve.select_worker_nudge(due)
+    self.assertIsNone(selected["chosen"])
+    self.assertEqual(len(selected["skipped"]), 2)
     # A jump past both thresholds with too little lead time appends nothing.
-    plan2 = serve.worker_nudge_plan(100, 30)
-    due = serve.worker_nudge_due(plan2, 60.0, 0, 40.0)
+    plan2 = serve.worker_nudge_plan(80, 30)
+    due = serve.worker_nudge_due(plan2, 40.0, 0, 40.0)
     self.assertEqual(
         [d["kind"] for d in due], ["checkpoint", "final_stretch"]
     )
@@ -736,7 +913,7 @@ class WorkerNudgeTests(unittest.TestCase):
     self.assertIsNone(selected["chosen"])
     self.assertEqual(len(selected["skipped"]), 2)
     # If both are due with enough lead time, only the later one is appended.
-    plan3 = serve.worker_nudge_plan(3600, 1008)
+    plan3 = serve.worker_nudge_plan(3600, 1440)
     due = serve.worker_nudge_due(plan3, 2000.0, 0, 1600.0)
     self.assertEqual(
         [d["kind"] for d in due], ["checkpoint", "final_stretch"]
@@ -750,31 +927,33 @@ class WorkerNudgeTests(unittest.TestCase):
     agent = serve.Agent(FakeSession(4000), role="worker")
     self.assertTrue(agent.nudge_enabled)
     self.assertIsNone(agent.nudge_plan)
-    agent.nudge_plan = serve.worker_nudge_plan(3600, 1008)
+    # Scheduling/logging only: checkpoint preflight has its own test class.
+    agent.checkpoint_preflight = False
+    agent.nudge_plan = serve.worker_nudge_plan(3600, 1440)
     agent.nudge_active = True
-    # 45% elapsed: budget remaining = 3600 - 1166.4.
-    agent.budget = FixedBudget(3600, 3600 - 0.45 * 2592)
+    # 45% elapsed: budget remaining = 3600 - 972.
+    agent.budget = FixedBudget(3600, 3600 - 0.45 * 2160)
     self.assertTrue(asyncio.run(agent.check_worker_nudges(0)))
     self.assertEqual(agent.messages[-1]["role"], "user")
     self.assertIn(
-        "Checkpoint: about 24 minutes", agent.messages[-1]["content"]
+        "Checkpoint: about 20 minutes", agent.messages[-1]["content"]
     )
     logs = [l for l in agent.session.logs if l.startswith("worker: nudge ")]
     self.assertEqual(len(logs), 1)
     self.assertIn("checkpoint appended", logs[0])
     self.assertIn("tool_rounds=0", logs[0])
-    self.assertIn("work_left=1425s", logs[0])
+    self.assertIn("work_left=1188s", logs[0])
     # One-time: the same checkpoint does not fire again.
     self.assertFalse(asyncio.run(agent.check_worker_nudges(0)))
     self.assertEqual(
         len([l for l in agent.session.logs if l.startswith("worker: nudge ")]),
         1,
     )
-    # 75% elapsed appends the final-stretch nudge.
-    agent.budget = FixedBudget(3600, 3600 - 0.75 * 2592)
+    # 65% elapsed appends the final-stretch nudge.
+    agent.budget = FixedBudget(3600, 3600 - 0.65 * 2160)
     self.assertTrue(asyncio.run(agent.check_worker_nudges(0)))
     self.assertIn(
-        "Final stretch: about 11 minutes remain for your work.",
+        "Final stretch: about 13 minutes remain for your work.",
         agent.messages[-1]["content"],
     )
     logs = [l for l in agent.session.logs if l.startswith("worker: nudge ")]
@@ -784,20 +963,22 @@ class WorkerNudgeTests(unittest.TestCase):
 
   def test_agent_tool_round_trigger_and_verifier_exclusion(self) -> None:
     agent = serve.Agent(FakeSession(4000), role="worker")
-    agent.nudge_plan = serve.worker_nudge_plan(3600, 1008)
+    agent.checkpoint_preflight = False
+    agent.nudge_plan = serve.worker_nudge_plan(3600, 1440)
     agent.nudge_active = True
     # No elapsed time: round 19 does nothing, round 20 fires the 45% nudge.
     self.assertFalse(asyncio.run(agent.check_worker_nudges(19)))
     self.assertTrue(asyncio.run(agent.check_worker_nudges(20)))
-    self.assertIn("Checkpoint: about 43 minutes", agent.messages[-1]["content"])
-    # Round 40 fires the 75% nudge (45% already fired).
+    self.assertIn("Checkpoint: about 36 minutes", agent.messages[-1]["content"])
+    # Round 40 fires the final-stretch nudge (45% already fired).
     self.assertTrue(asyncio.run(agent.check_worker_nudges(40)))
-    self.assertIn("Final stretch: about 43 minutes", agent.messages[-1]["content"])
+    self.assertIn("Final stretch: about 36 minutes", agent.messages[-1]["content"])
     self.assertEqual(agent.nudge_plan["fired"], [True, True])
     # Verifier agents never schedule or append nudges.
     verifier = serve.Agent(FakeSession(4000), role="verifier")
     self.assertFalse(verifier.nudge_enabled)
-    verifier.nudge_plan = serve.worker_nudge_plan(3600, 1008)
+    self.assertFalse(verifier.checkpoint_preflight)
+    verifier.nudge_plan = serve.worker_nudge_plan(3600, 1440)
     verifier.nudge_active = True
     self.assertFalse(asyncio.run(verifier.check_worker_nudges(20)))
     self.assertFalse(
@@ -811,11 +992,11 @@ class WorkerNudgeTests(unittest.TestCase):
       reply.finish = "stop"
       return reply
 
-    worker = serve.Agent(FakeSession(4000), role="worker", until=1008)
+    worker = serve.Agent(FakeSession(4000), role="worker", until=1440)
     worker.complete = fake_complete
     self.assertEqual(asyncio.run(worker.run()), "done")
     self.assertIsNotNone(worker.nudge_plan)
-    self.assertAlmostEqual(worker.nudge_plan["allocation"], 2592, delta=3)
+    self.assertAlmostEqual(worker.nudge_plan["allocation"], 2160, delta=3)
     self.assertFalse(worker.nudge_active)
     plan = worker.nudge_plan
     # A repair continuation (prompt not None) does not reschedule or re-arm.
@@ -826,9 +1007,11 @@ class WorkerNudgeTests(unittest.TestCase):
     os.environ["WORKER_NUDGE"] = "0"
     disabled = serve.Agent(FakeSession(4000), role="worker")
     self.assertFalse(disabled.nudge_enabled)
+    self.assertFalse(disabled.checkpoint_preflight)
     disabled.complete = fake_complete
     self.assertEqual(asyncio.run(disabled.run()), "done")
     self.assertIsNone(disabled.nudge_plan)
+    os.environ.pop("WORKER_NUDGE", None)
 
   def test_prompt_early_write_language(self) -> None:
     prompt = serve.Agent(FakeSession(4000), role="worker").system_prompt("")
@@ -857,6 +1040,429 @@ class WorkerNudgeTests(unittest.TestCase):
     ).system_prompt("")
     self.assertNotIn("COMPLETE, valid-format", verifier_prompt)
     self.assertNotIn("Never claim a file", verifier_prompt)
+
+
+class CheckpointPreflightTests(unittest.TestCase):
+  """CHECKPOINT_PREFLIGHT: preflight evidence folded into worker nudges."""
+
+  def setUp(self) -> None:
+    self._saved_env = {
+        name: os.environ.get(name)
+        for name in ("WORKER_NUDGE", "CHECKPOINT_PREFLIGHT")
+    }
+    self._saved_ablation = dict(serve.ABLATION)
+    self._saved_run_preflight = serve.run_preflight
+    os.environ.pop("WORKER_NUDGE", None)
+    os.environ.pop("CHECKPOINT_PREFLIGHT", None)
+    serve.ABLATION = serve.parse_ablation({})
+
+  def tearDown(self) -> None:
+    serve.ABLATION = self._saved_ablation
+    serve.run_preflight = self._saved_run_preflight
+    for name, value in self._saved_env.items():
+      if value is None:
+        os.environ.pop(name, None)
+      else:
+        os.environ[name] = value
+
+  def _worker_agent(self, task, instruction, *, plan=None, remaining=None,
+                    until=1440):
+    session = CheckpointSession(task, instruction=instruction)
+    self.addCleanup(session.cleanup)
+    budget = FixedBudget(3600, 3600 if remaining is None else remaining)
+    agent = serve.Agent(
+        session,
+        role="worker",
+        budget=budget,
+        until=until,
+        task_started=time.time() - 5.0,
+    )
+    agent.nudge_plan = serve.worker_nudge_plan(3600, until)
+    agent.nudge_active = True
+    if plan is not None:
+      agent.plan = plan
+    return agent, session
+
+  def test_compose_nudge_message_plain_and_evidence(self) -> None:
+    # Plain messages (no preflight / unavailable) keep the original wording.
+    plain45 = serve.compose_nudge_message("checkpoint", 1188.0)
+    self.assertEqual(
+        plain45,
+        "Checkpoint: about 20 minutes of your work phase remain. If you have"
+        " not yet written a complete valid-format version of every required"
+        " deliverable at its exact path, do that now, then improve it. Do not"
+        " wait until the end.",
+    )
+    plain65 = serve.compose_nudge_message("final_stretch", 756.0)
+    self.assertEqual(
+        plain65,
+        "Final stretch: about 13 minutes remain for your work. Make sure every"
+        " required deliverable exists, opens, and is non-empty; fix the most"
+        " important gaps first.",
+    )
+    self.assertEqual(
+        serve.compose_nudge_message("checkpoint", 1188.0, None), plain45
+    )
+    self.assertEqual(
+        serve.compose_nudge_message(
+            "checkpoint", 1188.0, {"available": False, "detail": "x"}
+        ),
+        plain45,
+    )
+    # 45% checkpoint with a hard failure: counts, detail, path and NOW/action.
+    fail45 = {
+        "available": True, "pass": 0, "fail": 1, "warn": 0,
+        "failures": ["exists at /filesystem/task/output/submission.zip:"
+                     " file does not exist"],
+    }
+    msg45 = serve.compose_nudge_message("checkpoint", 1188.0, fail45)
+    self.assertIn(
+        "Checkpoint: about 20 minutes of your work phase remain."
+        " Deterministic preflight at this checkpoint: 0 pass, 1 fail, 0 warn"
+        " — exists at /filesystem/task/output/submission.zip:"
+        " file does not exist.",
+        msg45,
+    )
+    self.assertIn("stop expanding analysis: write a complete valid-format"
+                  " version of every required deliverable at its exact path"
+                  " NOW (copy paths from the task statement)", msg45)
+    self.assertIn("Do not wait until the end.", msg45)
+    # Final-stretch with failures: STOP wording and both failure details.
+    fail65 = {
+        "available": True, "pass": 2, "fail": 2, "warn": 3,
+        "failures": [
+            "exists at /a/out/submission.zip: file does not exist",
+            "zip_members at /a/out/submission.zip: missing expected member(s):"
+            " deck_design.xlsx",
+        ],
+    }
+    msg65 = serve.compose_nudge_message("final_stretch", 756.0, fail65)
+    self.assertIn(
+        "Final stretch: about 13 minutes remain for your work."
+        " Deterministic preflight at this checkpoint: 2 pass, 2 fail, 3 warn"
+        " — exists at /a/out/submission.zip: file does not exist;"
+        " zip_members at /a/out/submission.zip: missing expected member(s):"
+        " deck_design.xlsx.",
+        msg65,
+    )
+    self.assertIn(
+        "STOP analysis now and, in your next tool call(s), create or repair"
+        " every missing deliverable at its exact path (copy the paths from"
+        " the task statement) using the calculations you already have;"
+        " verify the files exist and open, then improve if time remains.",
+        msg65,
+    )
+    # All-pass: counts + "deliverables exist", no action demand.
+    all_pass = {"available": True, "pass": 4, "fail": 0, "warn": 0,
+                "failures": []}
+    msg_pass = serve.compose_nudge_message("checkpoint", 1188.0, all_pass)
+    self.assertIn(
+        "Deterministic preflight at this checkpoint: 4 pass, 0 fail —"
+        " deliverables exist; keep improving content.",
+        msg_pass,
+    )
+    self.assertNotIn("NOW", msg_pass)
+    self.assertNotIn("STOP", msg_pass)
+    # Warnings without failures still count as all-pass for the message.
+    warned = {"available": True, "pass": 3, "fail": 0, "warn": 1,
+              "failures": []}
+    self.assertIn(
+        "Deterministic preflight at this checkpoint: 3 pass, 0 fail —"
+        " deliverables exist; keep improving content.",
+        serve.compose_nudge_message("final_stretch", 756.0, warned),
+    )
+    # Nothing checked yet (plan-less task before any file exists): do not
+    # claim deliverables exist.
+    empty = {"available": True, "pass": 0, "fail": 0, "warn": 0,
+             "failures": []}
+    msg_empty = serve.compose_nudge_message("checkpoint", 1188.0, empty)
+    self.assertIn(
+        "Deterministic preflight at this checkpoint: 0 pass, 0 fail — no"
+        " deliverables checked yet; write every required deliverable at its"
+        " exact path if it is missing.",
+        msg_empty,
+    )
+
+  def test_checkpoint_preflight_summary(self) -> None:
+    result = {
+        "ok": False,
+        "checks": [
+            {"path": "/a", "check": "exists", "status": "pass"},
+            {"path": "/a", "check": "size", "status": "pass"},
+            {"path": "/a", "check": "format", "status": "warn"},
+            {"path": "/a/out/submission.zip", "check": "exists",
+             "status": "fail", "detail": "file does not exist"},
+            {"path": "/a/out/plan.dxf", "check": "exists", "status": "fail",
+             "detail": "file does not exist"},
+            {"path": "/a/out/b.xlsx", "check": "format", "status": "fail",
+             "detail": "x" * 400},
+        ],
+        "deliverables": [],
+    }
+    summary = serve.checkpoint_preflight_summary(result)
+    self.assertTrue(summary["available"])
+    self.assertEqual(summary["pass"], 2)
+    self.assertEqual(summary["fail"], 3)
+    self.assertEqual(summary["warn"], 1)
+    self.assertEqual(len(summary["failures"]), 2)
+    self.assertEqual(
+        summary["failures"][0],
+        "exists at /a/out/submission.zip: file does not exist",
+    )
+    self.assertEqual(
+        summary["failures"][1],
+        "exists at /a/out/plan.dxf: file does not exist",
+    )
+    # preflight_warn() (checker crashed/timed out) -> unavailable, not counts.
+    unavailable = serve.checkpoint_preflight_summary(
+        serve.preflight_warn("preflight script produced no JSON (timed out)")
+    )
+    self.assertFalse(unavailable["available"])
+    self.assertIn("no JSON", unavailable["detail"])
+    self.assertIsNone(serve.checkpoint_preflight_summary(None))
+    self.assertIsNone(serve.checkpoint_preflight_summary("nope"))
+    self.assertIsNone(serve.checkpoint_preflight_summary({}))
+
+  def test_checkpoint_preflight_gating(self) -> None:
+    self.assertTrue(serve.checkpoint_preflight_enabled("worker", {}))
+    for on in ("auto", "1", "true", "yes", "on"):
+      self.assertTrue(
+          serve.checkpoint_preflight_enabled(
+              "worker", {"CHECKPOINT_PREFLIGHT": on}
+          ),
+          on,
+      )
+    for off in ("0", "false", "no", "off", "disabled"):
+      self.assertFalse(
+          serve.checkpoint_preflight_enabled(
+              "worker", {"CHECKPOINT_PREFLIGHT": off}
+          ),
+          off,
+      )
+    # WORKER_NUDGE=0 turns checkpoint preflight off too.
+    self.assertFalse(
+        serve.checkpoint_preflight_enabled(
+            "worker", {"WORKER_NUDGE": "0", "CHECKPOINT_PREFLIGHT": "1"}
+        )
+    )
+    # Never for the verifier, even if both vars are forced on.
+    self.assertFalse(
+        serve.checkpoint_preflight_enabled(
+            "verifier", {"WORKER_NUDGE": "1", "CHECKPOINT_PREFLIGHT": "1"}
+        )
+    )
+    os.environ["CHECKPOINT_PREFLIGHT"] = "0"
+    self.assertFalse(
+        serve.Agent(FakeSession(4000), role="worker").checkpoint_preflight
+    )
+    os.environ["CHECKPOINT_PREFLIGHT"] = "1"
+    self.assertTrue(
+        serve.Agent(FakeSession(4000), role="worker").checkpoint_preflight
+    )
+    os.environ.pop("CHECKPOINT_PREFLIGHT", None)
+
+  def test_missing_deliverable_nudge_has_preflight_evidence(self) -> None:
+    task = tempfile.mkdtemp(prefix="ple-ckpt-task-")
+    self.addCleanup(shutil.rmtree, task, True)
+    deliverable = os.path.join(task, "out", "submission.zip")
+    wrong = os.path.join(task, "output", "submission.zip")
+    instruction = f"Create the submission archive at `{deliverable}`."
+    plan = {"deliverables": [{"path": wrong, "format": "zip"}]}
+    agent, session = self._worker_agent(
+        task, instruction, plan=plan, remaining=3600 - 0.45 * 2160
+    )
+    self.assertTrue(agent.checkpoint_preflight)
+    self.assertTrue(asyncio.run(agent.check_worker_nudges(0)))
+    message = agent.messages[-1]["content"]
+    self.assertEqual(agent.messages[-1]["role"], "user")
+    self.assertIn("Checkpoint: about 20 minutes of your work phase remain.",
+                  message)
+    self.assertIn(
+        "Deterministic preflight at this checkpoint: 0 pass, 1 fail, 0 warn"
+        f" — exists at {deliverable}: file does not exist.",
+        message,
+    )
+    self.assertIn("NOW", message)
+    self.assertIn("Do not wait until the end.", message)
+    self.assertIn("copy paths from the task statement", message)
+    # The reconciled plan path (not the bogus plan path) is the failure.
+    self.assertNotIn(wrong, message)
+    self.assertFalse(os.path.exists(deliverable))
+    # Logs: nudge preflight counts + appended nudge, and no re-logged plan:
+    # notes from the checkpoint manifest build.
+    self.assertIn(
+        "worker: nudge preflight: 0 pass, 1 fail, 0 warn", session.logs
+    )
+    self.assertTrue(
+        any("nudge checkpoint appended" in log for log in session.logs),
+        session.logs,
+    )
+    self.assertFalse(
+        any(log.startswith("plan:") for log in session.logs), session.logs
+    )
+    self.assertEqual(session.exec_calls, 1)
+    # The checkpoint already fired: no second nudge and no second preflight.
+    self.assertFalse(asyncio.run(agent.check_worker_nudges(0)))
+    self.assertEqual(session.exec_calls, 1)
+    self.assertEqual(
+        len([l for l in session.logs if l.startswith("worker: nudge preflight:")]),
+        1,
+    )
+
+  def test_all_pass_nudge_has_counts(self) -> None:
+    task = tempfile.mkdtemp(prefix="ple-ckpt-task-")
+    self.addCleanup(shutil.rmtree, task, True)
+    deliverable = os.path.join(task, "hello.txt")
+    with open(deliverable, "w", encoding="utf-8") as handle:
+      handle.write("HELLO\n")
+    instruction = f"Write the note to `{deliverable}`."
+    agent, session = self._worker_agent(
+        task, instruction, remaining=3600 - 0.65 * 2160
+    )
+    self.assertTrue(asyncio.run(agent.check_worker_nudges(0)))
+    message = agent.messages[-1]["content"]
+    self.assertIn(
+        "Final stretch: about 13 minutes remain for your work."
+        " Deterministic preflight at this checkpoint: 3 pass, 0 fail —"
+        " deliverables exist; keep improving content.",
+        message,
+    )
+    self.assertNotIn("STOP", message)
+    self.assertNotIn("NOW", message)
+    self.assertIn(
+        "worker: nudge preflight: 3 pass, 0 fail, 0 warn", session.logs
+    )
+    self.assertTrue(
+        any("nudge final_stretch appended" in log for log in session.logs),
+        session.logs,
+    )
+    self.assertEqual(session.exec_calls, 1)
+
+  def test_preflight_warn_keeps_plain_nudge(self) -> None:
+    task = tempfile.mkdtemp(prefix="ple-ckpt-task-")
+    self.addCleanup(shutil.rmtree, task, True)
+    instruction = f"Write the note to `{os.path.join(task, 'hello.txt')}`."
+
+    async def fake_preflight(session, manifest, budget):
+      return serve.preflight_warn("simulated checker failure")
+
+    serve.run_preflight = fake_preflight
+    agent, session = self._worker_agent(
+        task, instruction, remaining=3600 - 0.65 * 2160
+    )
+    self.assertTrue(asyncio.run(agent.check_worker_nudges(0)))
+    message = agent.messages[-1]["content"]
+    self.assertEqual(
+        message,
+        serve.NUDGE_FINAL_STRETCH_TEMPLATE.format(minutes=13),
+    )
+    self.assertNotIn("Deterministic preflight", message)
+    self.assertIn(
+        "worker: nudge preflight unavailable: simulated checker failure",
+        session.logs,
+    )
+    self.assertFalse(
+        any(log.startswith("worker: nudge preflight:") for log in session.logs),
+        session.logs,
+    )
+    self.assertEqual(session.exec_calls, 0)
+
+  def test_checkpoint_preflight_off_by_env_and_worker_nudge(self) -> None:
+    task = tempfile.mkdtemp(prefix="ple-ckpt-task-")
+    self.addCleanup(shutil.rmtree, task, True)
+    instruction = f"Write the note to `{os.path.join(task, 'hello.txt')}`."
+    calls = []
+
+    async def fake_preflight(session, manifest, budget):
+      calls.append(manifest)
+      return {"ok": True, "checks": [], "deliverables": []}
+
+    serve.run_preflight = fake_preflight
+    # CHECKPOINT_PREFLIGHT=0: nudge is plain and no preflight runs.
+    os.environ["CHECKPOINT_PREFLIGHT"] = "0"
+    agent, session = self._worker_agent(
+        task, instruction, remaining=3600 - 0.45 * 2160
+    )
+    self.assertFalse(agent.checkpoint_preflight)
+    self.assertTrue(asyncio.run(agent.check_worker_nudges(0)))
+    self.assertEqual(
+        agent.messages[-1]["content"],
+        serve.NUDGE_CHECKPOINT_TEMPLATE.format(minutes=20),
+    )
+    self.assertEqual(calls, [])
+    self.assertFalse(
+        any("nudge preflight" in log for log in session.logs), session.logs
+    )
+    # WORKER_NUDGE=0: no nudge, no preflight, even with CHECKPOINT_PREFLIGHT=1.
+    os.environ["WORKER_NUDGE"] = "0"
+    os.environ["CHECKPOINT_PREFLIGHT"] = "1"
+    agent2, session2 = self._worker_agent(
+        task, instruction, remaining=3600 - 0.45 * 2160
+    )
+    self.assertFalse(agent2.nudge_enabled)
+    self.assertFalse(agent2.checkpoint_preflight)
+    agent2.nudge_plan = serve.worker_nudge_plan(3600, 1440)
+    agent2.nudge_active = True
+    self.assertFalse(asyncio.run(agent2.check_worker_nudges(20)))
+    self.assertEqual(agent2.messages, [])
+    self.assertEqual(calls, [])
+    self.assertFalse(any("nudge" in log for log in session2.logs),
+                     session2.logs)
+    # The verifier never nudges and never runs checkpoint preflight.
+    os.environ.pop("WORKER_NUDGE", None)
+    os.environ["CHECKPOINT_PREFLIGHT"] = "1"
+    vsession = CheckpointSession(task, instruction=instruction)
+    self.addCleanup(vsession.cleanup)
+    verifier = serve.Agent(
+        vsession, role="verifier", until=1440, task_started=time.time() - 5.0
+    )
+    self.assertFalse(verifier.nudge_enabled)
+    self.assertFalse(verifier.checkpoint_preflight)
+    verifier.nudge_plan = serve.worker_nudge_plan(3600, 1440)
+    verifier.nudge_active = True
+    self.assertFalse(asyncio.run(verifier.check_worker_nudges(20)))
+    self.assertEqual(calls, [])
+    self.assertFalse(any("nudge" in log for log in vsession.logs))
+
+  def test_preflight_min_remaining_gate_and_disable_preflight(self) -> None:
+    task = tempfile.mkdtemp(prefix="ple-ckpt-task-")
+    self.addCleanup(shutil.rmtree, task, True)
+    instruction = f"Write the note to `{os.path.join(task, 'hello.txt')}`."
+    calls = []
+
+    async def fake_preflight(session, manifest, budget):
+      calls.append(manifest)
+      return {"ok": True, "checks": [], "deliverables": []}
+
+    serve.run_preflight = fake_preflight
+    # remaining 44 s < 45 s: nudge fires (round trigger) but preflight does not.
+    agent, session = self._worker_agent(
+        task, instruction, remaining=44.0, until=10.0
+    )
+    self.assertTrue(asyncio.run(agent.check_worker_nudges(0)))
+    message = agent.messages[-1]["content"]
+    self.assertNotIn("Deterministic preflight", message)
+    self.assertIn("Final stretch: about 1 minutes", message)
+    self.assertEqual(calls, [])
+    self.assertFalse(
+        any("nudge preflight" in log for log in session.logs), session.logs
+    )
+    # DISABLE_PREFLIGHT=1 (ablation): plain nudge + unavailable log.
+    serve.ABLATION = serve.parse_ablation({"DISABLE_PREFLIGHT": "1"})
+    agent2, session2 = self._worker_agent(
+        task, instruction, remaining=3600 - 0.45 * 2160
+    )
+    self.assertTrue(asyncio.run(agent2.check_worker_nudges(0)))
+    message2 = agent2.messages[-1]["content"]
+    self.assertEqual(
+        message2, serve.NUDGE_CHECKPOINT_TEMPLATE.format(minutes=20)
+    )
+    self.assertEqual(calls, [])
+    self.assertIn(
+        "worker: nudge preflight unavailable: preflight disabled"
+        " (DISABLE_PREFLIGHT=1)",
+        session2.logs,
+    )
 
 
 class ManifestTests(unittest.TestCase):
@@ -1554,6 +2160,13 @@ class VerifierParsingTests(unittest.TestCase):
         "fix": "rebuild the zip", "path": "/app/out.zip", "raw": "",
     }], [])
     prompt = serve.repair_prompt(gaps, 1)
+    self.assertTrue(prompt.startswith(
+        "First priority: make every missing deliverable exist at its exact"
+        " path (use the state, scripts and calculations already in /tmp or"
+        " elsewhere); do not redo analysis before the files exist.\n\n"
+        "A reviewer checked your files and found these gaps"
+    ), prompt[:300])
+    self.assertLess(prompt.index("First priority"), prompt.index("[G-01]"))
     self.assertIn("A reviewer checked your files and found these gaps", prompt)
     self.assertIn("[G-01]", prompt)
     self.assertIn("evidence:", prompt)

@@ -22,7 +22,11 @@ A PELE submission harness that runs **every task** through the same loop:
    concrete fix. It never sees the worker's reasoning or chain of thought.
 4. **Repair** — the gap list is appended to the worker's conversation and the
    worker fixes every gap; the worker's latest summary is kept as the final
-   message.
+   message. The repair prompt leads with *“First priority: make every missing
+   deliverable exist at its exact path (use the state, scripts and calculations
+   already in /tmp or elsewhere); do not redo analysis before the files
+   exist.”* before the numbered gaps, so a repair window is not spent
+   rebuilding analysis while the graded path stays empty.
 5. **Re-verify** — after a repair, a fresh verifier re-checks the previous
    gaps against the current files/app state (and looks for regressions). At
    most **two repair rounds** run. A final fresh re-check is attempted after
@@ -46,7 +50,7 @@ fallback) and logs the traceback to stderr.
 | `taskbridge.py` | Serve-protocol implementation (verbatim from the sample submissions; do not fork). |
 | `submission.yaml` | Model declaration, build command, serve command, and `env` (owned outside this harness implementation; see config below). |
 | `tests/test_preflight.py` | 76 stdlib-only tests: valid/corrupt zip, docx/xlsx/pptx, pdf, ifc, py, json, csv, md placeholders, symlinks, missing files, 90/95 MiB limits, directory freshness, instruction paths, nested archive-member folding (zip and office), workdir-scan fallback, manifest errors, non-mutation. Proves corrupt inputs fail. |
-| `tests/test_budget.py` | 70 tests: effective budget math, wrap floors, phase thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, ablation switch parsing/plan gating/disabled-state note wording, worker nudge gating/scheduling/prompt text, archive-member flattening and instruction-path reconciliation, `record_plan` feedback notes, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe (incl. fixed/resolved recap filtering), final message composition, `harness.py` re-exports. |
+| `tests/test_budget.py` | 80 tests: effective budget math, v2 phase shares/wrap floors/thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, ablation switch parsing/plan gating/disabled-state note wording, worker nudge gating/scheduling/prompt text, checkpoint-preflight evidence (composition, summary extraction, missing/all-pass/warn/disabled paths, verifier exclusion), archive-member flattening and instruction-path reconciliation, `record_plan` feedback notes, repair-prompt priority line, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe (incl. fixed/resolved recap filtering), final message composition, `harness.py` re-exports. |
 | `README.md` | This file. |
 
 Copied sample code keeps its Apache-2.0 header; the harness is Apache-2.0.
@@ -249,22 +253,29 @@ wrap-up summary call is capped at 240 s and stops at its role's floor.
 
 | Phase | Wraps when remaining | Starts only if | Notes |
 |---|---|---|---|
-| worker execute | `0.28·B` | — | worker summary leaves room for verify |
+| worker execute | `0.40·B` | — | worker gets 60% of B for work (36 min at B=3600) |
 | preflight | — | > 4 s | ≤ 90 s exec timeout |
-| verifier round 1 | `0.15·B` | `remaining - until ≥ 75 s` | one fresh verifier; skipped when not affordable |
-| repair round 1 | `0.06·B` | `remaining - until ≥ 60 s` | short repair is better than none |
-| verifier round 2 | `max(45 s, 0.03·B)` | `remaining - until ≥ 30 s` | fresh re-check with the gap ledger |
+| verifier round 1 | `0.30·B` | `remaining - until ≥ 75 s` | one fresh verifier; skipped when not affordable |
+| repair round 1 | `0.12·B` | `remaining - until ≥ 90 s` | 90 s minimum; ~10.8 min work / ~14.5 min window at B=3600 |
+| verifier round 2 | `max(45 s, 0.05·B)` | `remaining - until ≥ 30 s` | fresh re-check with the gap ledger |
 | repair round 2 | `45 s` | `remaining ≥ 90 s` | last-resort round |
-| final re-check | `max(45 s, 0.03·B)` | `remaining - until ≥ 30 s` | only after a final repair, if affordable |
+| final re-check | `max(45 s, 0.05·B)` | `remaining - until ≥ 30 s` | only after a final repair, if affordable |
 
-Examples: with `B = 3600` the worker wraps at 1008 s remaining, the first
-verifier at 540 s, repair 1 at 216 s, re-verify at 108 s, repair 2 at 45 s.
-With the kit smoke task (`left = 600` → `B = 570`), the worker wraps at 159.6 s;
-the first verifier is skipped unless the worker finishes early enough (it needs
-160.5 s remaining), preflight still runs, and the final summary fits before the
-hard stop. A no-op smoke run is therefore fast and never runs a verifier it
-cannot afford. A `TASK_BUDGET_SEC` lower than the session's remaining time is
-honored as a soft target; a shorter session always caps `B`.
+Examples: with `B = 3600` the worker wraps at 1440 s remaining (36 min of work),
+the first verifier at 1080 s (wrap floor 522 s), repair 1 at 432 s (affordable
+once at least 522 s remain; wrap floor 210 s), re-verify at 180 s (wrap floor
+135 s), repair 2 at 45 s. That gives repair round 1 648 s (10.8 min) of work
+between 1080 s and 432 s, or ~14.5 min from the verify wrap to its floor, and
+round 2 the last ~3 min. With `B = 1800` the worker gets 18 min (wraps at 720 s),
+the verifier at 540 s (wrap floor 306 s), repair 1 at 216 s (affordable once
+306 s remain; wrap floor 120 s, i.e. a ~7 min window from 540 s), re-verify at
+90 s. With the kit smoke task (`left = 600` → `B = 570`), the worker wraps at
+228 s and gets 342 s of work; the first verifier (until 171 s) needs 246 s
+remaining, so it is skipped when the worker runs to its wrap threshold and runs
+only if the worker finishes early; preflight still runs, and the final summary
+fits before the hard stop. A no-op smoke run is therefore fast and never runs a
+verifier it cannot afford. A `TASK_BUDGET_SEC` lower than the session's
+remaining time is honored as a soft target; a shorter session always caps `B`.
 
 Every role computes its own wrap-up call as
 `min(WRAP_UP_SEC, remaining - max(until, stop))`, so a slow summary cannot
@@ -292,26 +303,51 @@ early and is reminded during long work phases:
   * 45% — when elapsed work time reaches 45% of the worker's work allocation
     or after 20 tool rounds, whichever comes first:
     `Checkpoint: about {X} minutes of your work phase remain. If you have not yet written a complete valid-format version of every required deliverable at its exact path, do that now, then improve it. Do not wait until the end.`
-  * 75% — at 75% of the allocation or after 40 tool rounds:
+  * 65% — at 65% of the allocation or after 40 tool rounds (earlier than the
+    old 75%, so a round-40 nudge lands with ~18 min left at B=3600):
     `Final stretch: about {X} minutes remain for your work. Make sure every required deliverable exists, opens, and is non-empty; fix the most important gaps first.`
   * The schedule is computed in seconds from the **worker allocation**:
     `allocation = start_remaining - work_floor` (the wrap threshold, or the
-    hard stop on very short budgets), so thresholds are 45%/75% of the
-    seconds of work left when the worker starts (after MCP discovery) and
-    `{X}` is the minutes of work time still left before the wrap floor — not
-    wall clock of the whole task.
+    hard stop on very short budgets; 2160 s = 36 min at B=3600), so thresholds
+    are 45%/65% of the seconds of work left when the worker starts (after MCP
+    discovery) and `{X}` is the minutes of work time still left before the
+    wrap floor — not wall clock of the whole task.
   * Nudges are appended as plain `user` messages like the wrap-up prompt;
     they are **not** model calls and do not count as tool rounds. At most one
     is appended per check (the latest due checkpoint). A nudge that would
     land with less than 20 s of work time left before the wrap floor is
     logged and dropped, so very short budgets do not get useless late nudges
     and fast smoke/noop tasks never reach a threshold.
+  * **Checkpoint preflight evidence** (`CHECKPOINT_PREFLIGHT`, default
+    `auto`/on): when a checkpoint is selected and at least 45 s remain on the
+    effective clock (and preflight is enabled, i.e. not `DISABLE_PREFLIGHT=1`),
+    the worker loop builds the manifest from the **current** plan +
+    instruction fallback (no `plan:` notes re-logged) and runs the real
+    `preflight.py` in the task container before appending the nudge. Counts
+    `P pass, F fail, W warn` and up to two hard failures
+    (`check at path: clipped detail`) are folded into the message:
+    * with failures — 45%: `… Deterministic preflight at this checkpoint: P pass, F fail, W warn — <first failures>. If any deliverable is missing, stop expanding analysis: write a complete valid-format version of every required deliverable at its exact path NOW (copy paths from the task statement), then continue improving. Do not wait until the end.`; final stretch: `… STOP analysis now and, in your next tool call(s), create or repair every missing deliverable at its exact path (copy the paths from the task statement) using the calculations you already have; verify the files exist and open, then improve if time remains.`
+    * all-pass (0 fails, at least one check) — `… Deterministic preflight at this checkpoint: P pass, 0 fail — deliverables exist; keep improving content.`
+    * 0 checks (nothing resolved to check yet) — `… 0 pass, 0 fail — no deliverables checked yet; write every required deliverable at its exact path if it is missing.`
+    * Logs `worker: nudge preflight: P pass, F fail, W warn` for each
+      checkpoint that ran it. If the checker is unavailable (crash, timeout,
+      manifest/script warning result), the plain nudge is kept and
+      `worker: nudge preflight unavailable: <detail>` is logged. Each
+      checkpoint runs preflight at most once (the checkpoint is marked fired
+      first); the `/tmp/ple_preflight.py` and `/tmp/ple_manifest.json` scratch
+      files are simply overwritten by the next preflight. The extra checker
+      run is bounded by the same 90 s timeout and usually takes a few seconds;
+      it is also skipped when `DISABLE_PREFLIGHT=1`.
   * Logged as `worker: nudge checkpoint appended (tool_rounds=…, work_left=…s): …`
     / `worker: nudge final_stretch appended …` (or `skipped`), so evidence
-    JSON/frames show whether and when the reminders fired.
+    JSON/frames show whether, when and with what preflight evidence the
+    reminders fired.
   * `WORKER_NUDGE=auto` (default) or `1` enables them for the worker;
     `WORKER_NUDGE=0` disables them (e.g. for a baseline that wants no worker
-    nudges). The verifier never gets nudges regardless of the value.
+    nudges). `CHECKPOINT_PREFLIGHT=auto` (default) or `1` enables the
+    preflight evidence; `0`/false disables it (plain nudges only). Checkpoint
+    preflight is off when `WORKER_NUDGE=0`, and the verifier never gets nudges
+    or checkpoint preflight regardless of the values.
 
 ## Tools and MCP
 
@@ -438,15 +474,16 @@ reminders either.
 | `MIRROR_TOOL_RESULTS` | `auto` | Local-dev tool-result mirror; `auto` = on for `openai-compatible/`, off for `google-cloud/`. |
 | `DISABLE_PLAN`, `DISABLE_PREFLIGHT`, `DISABLE_VERIFY`, `DISABLE_REPAIR` | unset (all stages on) | Ablation switches; `=1` (or `true`/`yes`/`on`) disables that stage. See "Ablation switches". |
 | `WORKER_NUDGE` | `auto` | Worker early-write checkpoints: `auto` or `1` = on for the worker only, `0` = off; the verifier never gets nudges. See "Worker early-write checkpoints". |
+| `CHECKPOINT_PREFLIGHT` | `auto` | Fold deterministic preflight counts/failures into worker checkpoint nudges: `auto` or `1` = on, `0` = off (plain nudges); off when `WORKER_NUDGE=0`; never for the verifier. See "Worker early-write checkpoints". |
 | `PYTHONDONTWRITEBYTECODE` | — | Set `"1"` in `submission.yaml` so the read-only `/opt/harness` gets no `__pycache__` writes. |
 
 ### Local dev configuration (current `submission.yaml`)
 
-`model_api: openai-compatible/ple-worker` (proxy alias → `subq-savant-1.4-free`),
+`model_api: openai-compatible/iceman-contributor-free`,
 `MODEL_BASE_URL` supplied by `--model-base-url http://localhost:4010/v1`,
-`VERIFIER_MODEL: iceman-contributor-free`, `TASK_BUDGET_SEC: "3600"` (host smoke
-uses a smaller value), `MAX_OUTPUT_TOKENS: "16000"`,
-`COMPACT_AT_TOKENS: "150000"`, `CONTEXT_WINDOW: "4194304"`,
+`VERIFIER_MODEL: iceman-contributor-free`, `TASK_BUDGET_SEC: "3600"`
+(host smoke scripts pass a smaller budget), `MAX_OUTPUT_TOKENS: "16000"`,
+`COMPACT_AT_TOKENS: "80000"`, `CONTEXT_WINDOW: "262144"`,
 `PYTHONDONTWRITEBYTECODE: "1"`. Local dev needs the workspace proxy
 (`tools/opencode_proxy.py` on port 4010; outside this entry). The harness never
 reads `artifacts/`, grader files, or dev reference files; local runs are a
@@ -475,7 +512,7 @@ needed):
 ```bash
 python3 -m py_compile serve.py preflight.py harness.py tests/test_preflight.py tests/test_budget.py
 python3 tests/test_preflight.py     # 76 tests, ~10 s (includes 90/96 MiB fixtures)
-python3 tests/test_budget.py        # 70 tests, <1 s
+python3 tests/test_budget.py        # 80 tests, <1 s
 ```
 
 The preflight tests build fixtures in a temp directory and run the real
@@ -534,10 +571,17 @@ smoke/MCP/cancel stages in Docker.
   instruction order); other colliding candidates are left to the instruction
   path rule. Reference-like paths (`/input/`, `/data/`, `/tmp/`, …) are never
   reconciliation targets.
-* **Tiny budgets**: with `B < ~100 s` the `0.28·B` wrap threshold falls below
+* **Tiny budgets**: with `B < 75 s` the `0.40·B` wrap threshold falls below
   the 30 s hard stop, so ordinary work stops at the hard stop and the worker
   may finish without a summary; the final message then falls back to the plan
   and deliverables. The harness never exceeds the session's own deadline.
+* **Checkpoint preflight cost**: each worker checkpoint nudge (at most two per
+  task) may run `preflight.py` inside the task container before the reminder is
+  appended; the run is bounded by the normal 90 s checker timeout, usually
+  takes a few seconds, and is skipped below 45 s remaining, when
+  `CHECKPOINT_PREFLIGHT=0`, when `WORKER_NUDGE=0`, or when
+  `DISABLE_PREFLIGHT=1`. It only reads files, overwrites the same `/tmp/ple_*`
+  scratch paths, and never becomes a failing gap by itself.
 * **No task-ID branches or hard-coded answers/paths**: all manifest, preflight,
   and verifier logic is generic (task text, plan JSON, file extensions,
   deliverable directory roots). The local proxy, `MIRROR_TOOL_RESULTS`, and

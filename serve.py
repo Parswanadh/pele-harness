@@ -147,12 +147,12 @@ MIN_BUDGET_SEC = 30.0
 HARD_STOP_SEC = 30.0  # no model/tool work inside the last 30 s of B
 MIN_WRAP_SEC = 30.0  # least time a role's wrap-up call must get when possible
 MIN_MODEL_SEC = 8.0  # do not start a model call with less than this left
-WORKER_SHARE = 0.28  # worker wraps up when this fraction of B remains
-VERIFY_SHARE = 0.15  # first verifier wraps up when this fraction remains
-REPAIR_SHARE = 0.06  # first repair wraps up when this fraction remains
-REVERIFY_SHARE = 0.03  # second (re-)verifier wraps up at this share of B
+WORKER_SHARE = 0.40  # worker wraps up when this fraction of B remains
+VERIFY_SHARE = 0.30  # first verifier wraps up when this fraction remains
+REPAIR_SHARE = 0.12  # first repair wraps up when this fraction remains
+REVERIFY_SHARE = 0.05  # second (re-)verifier wraps up at this share of B
 MIN_VERIFY_SEC = 75.0  # only start the first verifier with this much room
-MIN_REPAIR_WORK_SEC = 60.0  # repair round 1 needs this much work before its deadline
+MIN_REPAIR_WORK_SEC = 90.0  # repair round 1 needs this much work before its deadline
 MIN_RECHECK_SEC = 30.0  # re-verify / final re-check needs this much room
 MIN_ROUND2_SEC = 90.0  # second repair only if at least this much remains
 FINAL_MARGIN_SEC = 15.0  # re-verify / repair-2 floor above HARD_STOP_SEC
@@ -178,27 +178,60 @@ MUTATING = re.compile(
 
 # --- Worker checkpoint nudges -----------------------------------------------
 # The worker is reminded to get complete deliverables on disk early: at ~45%
-# and ~75% of its work allocation (seconds of work before its wrap deadline),
+# and ~65% of its work allocation (seconds of work before its wrap deadline),
 # or when it reaches 20 / 40 tool rounds, whichever comes first. Only the
 # worker gets nudges, at most once per checkpoint, during its initial run
 # (repair turns do not repeat them). WORKER_NUDGE=auto (default) or 1 enables
 # them for the worker; 0 disables them; the verifier never gets nudges.
-NUDGE_FRACTIONS = (0.45, 0.75)
+NUDGE_FRACTIONS = (0.45, 0.65)
 NUDGE_ROUNDS = (20, 40)
 # A nudge that would land with less than this much work time before the
 # worker's wrap deadline is dropped (very short budgets): the worker could not
 # act on it before it must wrap up.
 NUDGE_MIN_LEAD_SEC = 20.0
-NUDGE_45_TEMPLATE = (
+# Checkpoint preflight evidence: when a nudge is due and at least this much
+# effective time remains, run the deterministic preflight first and fold its
+# counts/failures into the nudge (CHECKPOINT_PREFLIGHT=auto/1, off with 0 or
+# WORKER_NUDGE=0; never for the verifier).
+CHECKPOINT_PREFLIGHT_MIN_REMAINING_SEC = 45.0
+NUDGE_CHECKPOINT_TEMPLATE = (
     "Checkpoint: about {minutes} minutes of your work phase remain. If you have"
     " not yet written a complete valid-format version of every required"
     " deliverable at its exact path, do that now, then improve it. Do not wait"
     " until the end."
 )
-NUDGE_75_TEMPLATE = (
+NUDGE_FINAL_STRETCH_TEMPLATE = (
     "Final stretch: about {minutes} minutes remain for your work. Make sure"
     " every required deliverable exists, opens, and is non-empty; fix the most"
     " important gaps first."
+)
+# Evidence clauses appended to the plain nudge when the checkpoint preflight
+# ran. `<failures>` is the first one or two hard failures as
+# "check at /path: detail", joined with "; ".
+NUDGE_PREFLIGHT_FAIL_TEXT = (
+    " Deterministic preflight at this checkpoint: {pass} pass, {fail} fail,"
+    " {warn} warn — {failures}."
+)
+NUDGE_PREFLIGHT_ALL_PASS_TEXT = (
+    " Deterministic preflight at this checkpoint: {passes} pass, 0 fail —"
+    " deliverables exist; keep improving content."
+)
+NUDGE_PREFLIGHT_NO_CHECKS_TEXT = (
+    " Deterministic preflight at this checkpoint: 0 pass, 0 fail — no"
+    " deliverables checked yet; write every required deliverable at its exact"
+    " path if it is missing. Do not wait until the end."
+)
+NUDGE_CHECKPOINT_ACTION = (
+    " If any deliverable is missing, stop expanding analysis: write a complete"
+    " valid-format version of every required deliverable at its exact path NOW"
+    " (copy paths from the task statement), then continue improving. Do not"
+    " wait until the end."
+)
+NUDGE_FINAL_STRETCH_ACTION = (
+    " STOP analysis now and, in your next tool call(s), create or repair every"
+    " missing deliverable at its exact path (copy the paths from the task"
+    " statement) using the calculations you already have; verify the files"
+    " exist and open, then improve if time remains."
 )
 
 
@@ -225,25 +258,162 @@ def worker_nudge_enabled(
   return raw not in ("0", "false", "no", "off", "disabled")
 
 
+def checkpoint_preflight_enabled(
+    role: str, env: Mapping[str, str] | None = None
+) -> bool:
+  """Returns whether checkpoint nudges include deterministic preflight evidence.
+
+  `CHECKPOINT_PREFLIGHT=auto` (default) or `1`/`true`/`yes`/`on` enables it;
+  `0`/`false`/`no`/`off`/`disabled` disables it. It is always off when
+  `WORKER_NUDGE=0`, and the verifier never gets nudges regardless.
+
+  Args:
+    role: Agent role ("worker" or "verifier").
+    env: Environment mapping; defaults to `os.environ`.
+
+  Returns:
+    True when the worker's checkpoint nudges should run preflight first.
+  """
+  if role != "worker":
+    return False
+  source = os.environ if env is None else env
+  if not worker_nudge_enabled(role, source):
+    return False
+  raw = str(
+      source.get("CHECKPOINT_PREFLIGHT", "auto") or "auto"
+  ).strip().lower()
+  return raw not in ("0", "false", "no", "off", "disabled")
+
+
 def worker_nudge_minutes(seconds: float) -> int:
   """Rounds seconds of remaining work time to whole minutes (at least 1)."""
   return max(1, int(max(0.0, float(seconds)) / 60.0 + 0.5))
 
 
-def worker_nudge_message(kind: str, work_left: float) -> str:
-  """Formats a checkpoint ("checkpoint") or final-stretch message.
+def compose_nudge_message(
+    kind: str,
+    work_left: float,
+    preflight_summary: Mapping[str, Any] | None = None,
+) -> str:
+  """Builds a checkpoint ("checkpoint") or final-stretch nudge message.
+
+  Pure: the caller supplies the seconds of work left and, when the checkpoint
+  preflight ran, the summary from `checkpoint_preflight_summary`. Without a
+  usable summary (None, or `available: False`) the plain reminder is returned;
+  the preflight evidence is folded in only when available.
 
   Args:
-    kind: "checkpoint" (45%) or "final_stretch" (75%).
+    kind: "checkpoint" (45%) or "final_stretch" (65%).
+    work_left: Seconds of work left before the worker's wrap deadline.
+    preflight_summary: Optional summary with `available`, `pass`, `fail`,
+      `warn` and `failures` (first hard-failure strings).
+
+  Returns:
+    The nudge text with remaining minutes and any preflight evidence.
+  """
+  minutes = worker_nudge_minutes(work_left)
+  if kind == "final_stretch":
+    base = f"Final stretch: about {minutes} minutes remain for your work."
+    plain = NUDGE_FINAL_STRETCH_TEMPLATE.format(minutes=minutes)
+  else:
+    base = f"Checkpoint: about {minutes} minutes of your work phase remain."
+    plain = NUDGE_CHECKPOINT_TEMPLATE.format(minutes=minutes)
+  if (
+      not isinstance(preflight_summary, Mapping)
+      or preflight_summary.get("available") is False
+  ):
+    return plain
+  passes = int(preflight_summary.get("pass") or 0)
+  fails = int(preflight_summary.get("fail") or 0)
+  warns = int(preflight_summary.get("warn") or 0)
+  if fails == 0:
+    if passes == 0 and warns == 0:
+      return base + NUDGE_PREFLIGHT_NO_CHECKS_TEXT
+    return base + NUDGE_PREFLIGHT_ALL_PASS_TEXT.format(passes=passes)
+  failures = [
+      str(item)
+      for item in (preflight_summary.get("failures") or [])
+      if str(item).strip()
+  ][:2]
+  evidence = NUDGE_PREFLIGHT_FAIL_TEXT.format(
+      **{"pass": passes, "fail": fails, "warn": warns},
+      failures="; ".join(failures) or "see preflight report",
+  )
+  action = (
+      NUDGE_FINAL_STRETCH_ACTION
+      if kind == "final_stretch"
+      else NUDGE_CHECKPOINT_ACTION
+  )
+  return base + evidence + action
+
+
+def worker_nudge_message(kind: str, work_left: float) -> str:
+  """Formats the plain checkpoint or final-stretch message (no preflight).
+
+  Args:
+    kind: "checkpoint" (45%) or "final_stretch" (65%).
     work_left: Seconds of work left before the worker's wrap deadline.
 
   Returns:
-    The nudge text with the remaining minutes filled in.
+    The plain nudge text with the remaining minutes filled in.
   """
-  template = (
-      NUDGE_75_TEMPLATE if kind == "final_stretch" else NUDGE_45_TEMPLATE
-  )
-  return template.format(minutes=worker_nudge_minutes(work_left))
+  return compose_nudge_message(kind, work_left, None)
+
+
+def format_checkpoint_failure(row: Mapping[str, Any]) -> str:
+  """Formats one preflight failure as `check at /path: clipped detail`."""
+  check = str(row.get("check") or "check")
+  path = str(row.get("path") or "").strip()
+  detail = clip(str(row.get("detail") or ""), 160)
+  where = f" at {path}" if path else ""
+  return f"{check}{where}: {detail}" if detail else f"{check}{where}"
+
+
+def checkpoint_preflight_summary(result: Any) -> dict[str, Any] | None:
+  """Summarizes a `run_preflight` result for nudge evidence.
+
+  Detects the harness's non-failing checker warning (`preflight_warn` emits a
+  single `check: "preflight", status: "warn"` row) and reports it as
+  unavailable so the plain nudge is kept. Otherwise returns pass/fail/warn
+  counts and at most the first two hard failures (`check at path: detail`).
+
+  Args:
+    result: Value returned by `run_preflight` (or anything).
+
+  Returns:
+    `{"available": True, "pass", "fail", "warn", "failures"}`,
+    `{"available": False, "detail"}` for an unavailable checker, or None when
+    `result` is not a preflight result at all.
+  """
+  if not isinstance(result, dict):
+    return None
+  checks = result.get("checks")
+  if not isinstance(checks, list):
+    return None
+  counts = {"pass": 0, "fail": 0, "warn": 0}
+  failures: list[str] = []
+  for row in checks:
+    if not isinstance(row, dict):
+      continue
+    check = str(row.get("check") or "")
+    status = str(row.get("status") or "").strip().lower()
+    if check == "preflight" and status == "warn":
+      return {
+          "available": False,
+          "detail": str(row.get("detail") or "preflight unavailable"),
+      }
+    if status in counts:
+      counts[status] += 1
+    if status == "fail" and len(failures) < 2:
+      failures.append(format_checkpoint_failure(row))
+  return {
+      "available": True,
+      "pass": counts["pass"],
+      "fail": counts["fail"],
+      "warn": counts["warn"],
+      "failures": failures,
+      "ok": bool(result.get("ok")),
+  }
 
 
 def worker_nudge_plan(
@@ -254,7 +424,7 @@ def worker_nudge_plan(
   Thresholds are computed in seconds from the worker allocation: the seconds
   of work between the worker's start (`start_remaining` on the effective
   clock) and its work floor (`work_floor`, its wrap threshold, or the hard
-  stop on very short budgets). Checkpoints fire at 45% and 75% of that
+  stop on very short budgets). Checkpoints fire at 45% and 65% of that
   allocation, or when the worker reaches 20 / 40 tool rounds, whichever comes
   first. Nothing here uses wall time of the whole task.
 
@@ -305,7 +475,7 @@ def worker_nudge_due(
 
   Returns:
     Due checkpoint dictionaries, each with `work_left` (seconds before the
-    worker's work floor) and the formatted `message`.
+    worker's work floor) and the formatted plain `message`.
   """
   fired = plan.get("fired") or []
   work_left = max(0.0, float(current_remaining) - float(plan["work_floor"]))
@@ -1419,9 +1589,14 @@ class Agent:
       stop: float | None = None,
       mcp: dict[str, tuple[MCPServer, dict[str, Any]]] | None = None,
       max_tool_rounds: int | None = None,
+      task_started: float | None = None,
   ):
     self.session = session
     self.role = role
+    # Task start time, for checkpoint preflight manifests (dir freshness and
+    # workdir-scan fallback). run_task passes it; direct Agent use/tests may
+    # leave it None and get a conservative fallback window.
+    self.task_started = task_started
     self.model = model or MODEL
     self.read_only = role != "worker"
     self.update_final = role == "worker"
@@ -1476,6 +1651,9 @@ class Agent:
     # the nudge helpers). `nudge_plan` is created once, at the start of the
     # worker's initial run; repair continuations do not repeat nudges.
     self.nudge_enabled = worker_nudge_enabled(role)
+    # CHECKPOINT_PREFLIGHT: fold deterministic preflight evidence into the
+    # nudge (worker only, off with WORKER_NUDGE=0; never for the verifier).
+    self.checkpoint_preflight = checkpoint_preflight_enabled(role)
     self.nudge_plan: dict[str, Any] | None = None
     self.nudge_active = False
 
@@ -1679,15 +1857,68 @@ class Agent:
       if self.prompt_tokens > self.compact_at():
         await self.compact()
 
+  async def _checkpoint_preflight(self) -> dict[str, Any] | None:
+    """Runs deterministic preflight for a due worker checkpoint nudge.
+
+    Builds the manifest from the current plan + instruction fallback (no
+    `plan:` notes are logged again) and runs the real checker in the task
+    container. Checker/manifest problems are logged as
+    `worker: nudge preflight unavailable: <detail>` and return None so the
+    caller keeps the plain nudge; cancellation still propagates.
+
+    Returns:
+      Summary from `checkpoint_preflight_summary`, or None when unavailable.
+    """
+    if not self.features["preflight"]:
+      await self.session.log(
+          "worker: nudge preflight unavailable: preflight disabled"
+          " (DISABLE_PREFLIGHT=1)"
+      )
+      return None
+    task_started = (
+        self.task_started
+        if self.task_started is not None
+        else time.time() - 60.0
+    )
+    try:
+      manifest = build_manifest(self.session, self.plan, task_started)
+      result = await run_preflight(self.session, manifest, self.budget)
+    except taskbridge.Cancelled:
+      raise
+    except Exception as exc:  # pylint: disable=broad-except
+      await self.session.log(
+          f"worker: nudge preflight unavailable:"
+          f" {type(exc).__name__}: {clip(str(exc), 300)}"
+      )
+      return None
+    summary = checkpoint_preflight_summary(result)
+    if summary is None or summary.get("available") is False:
+      detail = (
+          str(summary.get("detail"))
+          if isinstance(summary, dict) and summary.get("detail")
+          else "preflight returned no usable result"
+      )
+      await self.session.log(
+          f"worker: nudge preflight unavailable: {clip(detail, 400)}"
+      )
+      return None
+    return summary
+
   async def check_worker_nudges(self, tool_rounds: int) -> bool:
     """Appends a due worker checkpoint nudge as a user message.
 
-    A checkpoint is due at 45% / 75% of the worker's work allocation or at
+    A checkpoint is due at 45% / 65% of the worker's work allocation or at
     20 / 40 tool rounds, whichever comes first. At most one nudge is appended
     per check (the latest due checkpoint with enough work time left before
     the wrap deadline); due checkpoints that would land too close to the
-    deadline are skipped. Nudges are logged as `worker: nudge ...`, are user
-    messages like the wrap-up prompt, and do not count as tool/model turns.
+    deadline are skipped. For the chosen nudge, when CHECKPOINT_PREFLIGHT is
+    on (and preflight is enabled) and at least
+    CHECKPOINT_PREFLIGHT_MIN_REMAINING_SEC remain, the deterministic preflight
+    runs first and its counts/failures are folded into the message; if it is
+    unavailable the plain nudge is kept and logged. Nudges are logged as
+    `worker: nudge ...`, are user messages like the wrap-up prompt, and do not
+    count as tool/model turns. Each checkpoint is fired and preflighted at
+    most once.
 
     Args:
       tool_rounds: Tool-call rounds completed so far in this worker run.
@@ -1705,15 +1936,42 @@ class Agent:
     for item in due:
       self.nudge_plan["fired"][item["index"]] = True
     chosen = select_worker_nudge(due)["chosen"]
-    if chosen is not None:
-      self.messages.append({"role": "user", "content": chosen["message"]})
+    message = chosen["message"] if chosen is not None else None
+    if (
+        chosen is not None
+        and self.checkpoint_preflight
+        and current >= CHECKPOINT_PREFLIGHT_MIN_REMAINING_SEC
+    ):
+      summary = await self._checkpoint_preflight()
+      if summary is not None:
+        # Recompute remaining work after the (possibly slow) preflight so the
+        # minutes and work_left in the message/log stay accurate.
+        after = self.remaining()
+        chosen = {
+            **chosen,
+            "work_left": max(0.0, after - self.work_reserve()),
+        }
+        message = compose_nudge_message(
+            chosen["kind"], chosen["work_left"], summary
+        )
+        await self.session.log(
+            f"worker: nudge preflight: {summary['pass']} pass,"
+            f" {summary['fail']} fail, {summary['warn']} warn"
+        )
+    if chosen is not None and message:
+      self.messages.append({"role": "user", "content": message})
     for item in due:
       appended = chosen is not None and item["index"] == chosen["index"]
-      detail = f": {clip(item['message'], 160)}" if appended else ""
+      detail = f": {clip(message, 160)}" if appended and message else ""
+      work_left = (
+          chosen["work_left"]
+          if appended and chosen is not None
+          else item["work_left"]
+      )
       await self.session.log(
           f"worker: nudge {item['kind']}"
           f" {'appended' if appended else 'skipped'}"
-          f" (tool_rounds={tool_rounds}, work_left={int(item['work_left'])}s)"
+          f" (tool_rounds={tool_rounds}, work_left={int(work_left)}s)"
           + detail
       )
     return chosen is not None
@@ -3996,8 +4254,16 @@ def format_gaps(gaps: list[dict[str, Any]]) -> str:
 
 
 def repair_prompt(gaps: list[dict[str, Any]], round_no: int) -> str:
-  """Builds the repair user message appended to the worker conversation."""
+  """Builds the repair user message appended to the worker conversation.
+
+  The first line redirects repair time toward getting missing deliverables on
+  disk (using whatever scripts/calculations already exist) before any further
+  analysis; the gap list follows.
+  """
   return (
+      "First priority: make every missing deliverable exist at its exact path"
+      " (use the state, scripts and calculations already in /tmp or elsewhere);"
+      " do not redo analysis before the files exist.\n\n"
       f"A reviewer checked your files and found these gaps (repair round"
       f" {round_no}):\n\n"
       + format_gaps(gaps)
@@ -4440,6 +4706,7 @@ async def run_task(
       stop=wrap_floor(
           worker_until, budget.share(VERIFY_SHARE), MIN_VERIFY_SEC
       ),
+      task_started=task_started,
   )
   summary = ""
   worker_error: str | None = None
