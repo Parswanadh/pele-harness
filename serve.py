@@ -175,6 +175,179 @@ MUTATING = re.compile(
     r"|modify|approve|reject|resolve|escalate|schedule|book|cancel)",
     re.I,
 )
+
+# --- Worker checkpoint nudges -----------------------------------------------
+# The worker is reminded to get complete deliverables on disk early: at ~45%
+# and ~75% of its work allocation (seconds of work before its wrap deadline),
+# or when it reaches 20 / 40 tool rounds, whichever comes first. Only the
+# worker gets nudges, at most once per checkpoint, during its initial run
+# (repair turns do not repeat them). WORKER_NUDGE=auto (default) or 1 enables
+# them for the worker; 0 disables them; the verifier never gets nudges.
+NUDGE_FRACTIONS = (0.45, 0.75)
+NUDGE_ROUNDS = (20, 40)
+# A nudge that would land with less than this much work time before the
+# worker's wrap deadline is dropped (very short budgets): the worker could not
+# act on it before it must wrap up.
+NUDGE_MIN_LEAD_SEC = 20.0
+NUDGE_45_TEMPLATE = (
+    "Checkpoint: about {minutes} minutes of your work phase remain. If you have"
+    " not yet written a complete valid-format version of every required"
+    " deliverable at its exact path, do that now, then improve it. Do not wait"
+    " until the end."
+)
+NUDGE_75_TEMPLATE = (
+    "Final stretch: about {minutes} minutes remain for your work. Make sure"
+    " every required deliverable exists, opens, and is non-empty; fix the most"
+    " important gaps first."
+)
+
+
+def worker_nudge_enabled(
+    role: str, env: Mapping[str, str] | None = None
+) -> bool:
+  """Returns whether checkpoint nudges apply to `role` under WORKER_NUDGE.
+
+  `WORKER_NUDGE=auto` (default) or `1`/`true`/`yes`/`on` enables them for the
+  worker only; `0`/`false`/`no`/`off`/`disabled` disables them. The verifier
+  never gets nudges regardless of the setting.
+
+  Args:
+    role: Agent role ("worker" or "verifier").
+    env: Environment mapping; defaults to `os.environ`.
+
+  Returns:
+    True when checkpoint nudges should be scheduled for this agent.
+  """
+  if role != "worker":
+    return False
+  source = os.environ if env is None else env
+  raw = str(source.get("WORKER_NUDGE", "auto") or "auto").strip().lower()
+  return raw not in ("0", "false", "no", "off", "disabled")
+
+
+def worker_nudge_minutes(seconds: float) -> int:
+  """Rounds seconds of remaining work time to whole minutes (at least 1)."""
+  return max(1, int(max(0.0, float(seconds)) / 60.0 + 0.5))
+
+
+def worker_nudge_message(kind: str, work_left: float) -> str:
+  """Formats a checkpoint ("checkpoint") or final-stretch message.
+
+  Args:
+    kind: "checkpoint" (45%) or "final_stretch" (75%).
+    work_left: Seconds of work left before the worker's wrap deadline.
+
+  Returns:
+    The nudge text with the remaining minutes filled in.
+  """
+  template = (
+      NUDGE_75_TEMPLATE if kind == "final_stretch" else NUDGE_45_TEMPLATE
+  )
+  return template.format(minutes=worker_nudge_minutes(work_left))
+
+
+def worker_nudge_plan(
+    start_remaining: float, work_floor: float
+) -> dict[str, Any]:
+  """Builds the nudge schedule for the worker's initial work phase.
+
+  Thresholds are computed in seconds from the worker allocation: the seconds
+  of work between the worker's start (`start_remaining` on the effective
+  clock) and its work floor (`work_floor`, its wrap threshold, or the hard
+  stop on very short budgets). Checkpoints fire at 45% and 75% of that
+  allocation, or when the worker reaches 20 / 40 tool rounds, whichever comes
+  first. Nothing here uses wall time of the whole task.
+
+  Args:
+    start_remaining: Effective seconds remaining when the worker starts.
+    work_floor: Effective seconds remaining at which worker work stops.
+
+  Returns:
+    Plan dictionary with `allocation`, `checkpoints`, and `fired` flags.
+  """
+  allocation = max(0.0, float(start_remaining) - float(work_floor))
+  checkpoints: list[dict[str, Any]] = []
+  for index, (fraction, rounds) in enumerate(
+      zip(NUDGE_FRACTIONS, NUDGE_ROUNDS)
+  ):
+    checkpoints.append({
+        "index": index,
+        "kind": "checkpoint" if index == 0 else "final_stretch",
+        "fraction": fraction,
+        "rounds": rounds,
+        "elapsed": fraction * allocation,
+    })
+  return {
+      "start_remaining": float(start_remaining),
+      "work_floor": float(work_floor),
+      "allocation": allocation,
+      "checkpoints": checkpoints,
+      "fired": [False] * len(checkpoints),
+  }
+
+
+def worker_nudge_due(
+    plan: Mapping[str, Any],
+    elapsed: float,
+    tool_rounds: int,
+    current_remaining: float,
+) -> list[dict[str, Any]]:
+  """Returns the unfired checkpoint nudges whose time or round trigger fired.
+
+  A checkpoint is due when `elapsed >= fraction * allocation` or
+  `tool_rounds >= rounds` (whichever first). Pure: does not mutate `plan`.
+
+  Args:
+    plan: Plan from `worker_nudge_plan`.
+    elapsed: Seconds of work elapsed since the worker started.
+    tool_rounds: Tool-call rounds completed so far in this worker run.
+    current_remaining: Effective seconds remaining now.
+
+  Returns:
+    Due checkpoint dictionaries, each with `work_left` (seconds before the
+    worker's work floor) and the formatted `message`.
+  """
+  fired = plan.get("fired") or []
+  work_left = max(0.0, float(current_remaining) - float(plan["work_floor"]))
+  due: list[dict[str, Any]] = []
+  for checkpoint in plan["checkpoints"]:
+    index = checkpoint["index"]
+    if index < len(fired) and fired[index]:
+      continue
+    if (
+        elapsed >= checkpoint["elapsed"]
+        or tool_rounds >= checkpoint["rounds"]
+    ):
+      due.append({
+          **checkpoint,
+          "work_left": work_left,
+          "message": worker_nudge_message(checkpoint["kind"], work_left),
+      })
+  return due
+
+
+def select_worker_nudge(
+    due: list[dict[str, Any]], min_lead: float = NUDGE_MIN_LEAD_SEC
+) -> dict[str, Any]:
+  """Selects which due nudge (if any) to append and which are skipped.
+
+  At most one nudge is appended per check: the latest due checkpoint with at
+  least `min_lead` seconds of work left before the worker's wrap deadline.
+  Earlier/later due checkpoints in the same check are skipped. If no due
+  checkpoint leaves enough time to act, none is appended.
+
+  Args:
+    due: Due nudges from `worker_nudge_due`.
+    min_lead: Minimum work time left before the wrap deadline to act.
+
+  Returns:
+    `{"chosen": dict | None, "skipped": list[dict]}`.
+  """
+  usable = [item for item in due if item["work_left"] >= min_lead]
+  chosen = usable[-1] if usable else None
+  skipped = [item for item in due if item is not chosen]
+  return {"chosen": chosen, "skipped": skipped}
+
 # How endpoints word an error saying the conversation no longer fits (xAI's:
 # "maximum prompt length is N but the request contains M tokens"). OpenAI's
 # error for too many tools ("'tools': array too long") does not match.
@@ -253,7 +426,11 @@ access.{mcp}
 
 How to work:
 - Read the whole task, then look at the files you were given before choosing an approach.
-{plan_note}- Work in small, verified steps. Compute numbers with code rather than by hand, and check units.
+{plan_note}- Write a first COMPLETE, valid-format version of EVERY deliverable at its exact path early (within your first \
+~20-30 tool calls), even if the numbers are rough; a missing deliverable scores 0 while an imperfect complete submission \
+earns partial credit. Then improve it in place.
+- Never claim a file was written unless you created it at the exact path; verify with ls/read before finishing.
+- Work in small, verified steps. Compute numbers with code rather than by hand, and check units.
 - When the task says how the result is checked (a time limit, a format, a test), check it that way yourself.
 - Write each deliverable exactly where, under the name and in the format the task asks for. Write it early, then \
 improve it.
@@ -1285,6 +1462,12 @@ class Agent:
     # Local-dev shim for endpoints that drop tool-message output (see
     # mirror_tool_results): also append each round's outputs as text.
     self.mirror_results = mirror_tool_results()
+    # Worker checkpoint nudges (never for the verifier; see WORKER_NUDGE and
+    # the nudge helpers). `nudge_plan` is created once, at the start of the
+    # worker's initial run; repair continuations do not repeat nudges.
+    self.nudge_enabled = worker_nudge_enabled(role)
+    self.nudge_plan: dict[str, Any] | None = None
+    self.nudge_active = False
 
   def remaining(self) -> float:
     """Returns seconds left on the effective budget (never past the session)."""
@@ -1368,6 +1551,16 @@ class Agent:
       ]
     elif prompt is not None:
       self.messages.append({"role": "user", "content": prompt})
+    # Worker checkpoints: schedule once, for the initial worker run only
+    # (repair continuations pass a prompt and do not repeat nudges). The
+    # schedule is anchored to the effective clock after MCP discovery, using
+    # the seconds of work left before the worker's wrap floor.
+    self.nudge_active = False
+    if self.nudge_enabled and self.nudge_plan is None and prompt is None:
+      self.nudge_plan = worker_nudge_plan(
+          self.remaining(), self.work_reserve()
+      )
+      self.nudge_active = True
     # head: the text of an answer cut off at the output limit
     nudges, head, tool_rounds = 0, "", 0
     while True:
@@ -1387,6 +1580,10 @@ class Agent:
                 " remaining gaps (requirement, evidence, fix)."
             ),
         )
+      if self.nudge_active:
+        # Appends a due checkpoint as a user message (not a model/tool turn);
+        # the next complete() call below carries it to the model.
+        await self.check_worker_nudges(tool_rounds)
       try:
         reply = await self.complete(head=head)
       except OutOfTime:
@@ -1422,6 +1619,7 @@ class Agent:
           })
           continue
         if visible(reply.text) or nudges >= 2:
+          self.nudge_active = False  # run finished; a repair turn re-arms nothing
           return text or self._fallback_text()
         nudges += 1  # only consecutive empty turns end the run
         self.messages.append({
@@ -1471,6 +1669,45 @@ class Agent:
       if self.prompt_tokens > self.compact_at():
         await self.compact()
 
+  async def check_worker_nudges(self, tool_rounds: int) -> bool:
+    """Appends a due worker checkpoint nudge as a user message.
+
+    A checkpoint is due at 45% / 75% of the worker's work allocation or at
+    20 / 40 tool rounds, whichever comes first. At most one nudge is appended
+    per check (the latest due checkpoint with enough work time left before
+    the wrap deadline); due checkpoints that would land too close to the
+    deadline are skipped. Nudges are logged as `worker: nudge ...`, are user
+    messages like the wrap-up prompt, and do not count as tool/model turns.
+
+    Args:
+      tool_rounds: Tool-call rounds completed so far in this worker run.
+
+    Returns:
+      True if a nudge was appended to the conversation.
+    """
+    if not self.nudge_enabled or not self.nudge_active or self.nudge_plan is None:
+      return False
+    current = self.remaining()
+    elapsed = max(0.0, self.nudge_plan["start_remaining"] - current)
+    due = worker_nudge_due(self.nudge_plan, elapsed, tool_rounds, current)
+    if not due:
+      return False
+    for item in due:
+      self.nudge_plan["fired"][item["index"]] = True
+    chosen = select_worker_nudge(due)["chosen"]
+    if chosen is not None:
+      self.messages.append({"role": "user", "content": chosen["message"]})
+    for item in due:
+      appended = chosen is not None and item["index"] == chosen["index"]
+      detail = f": {clip(item['message'], 160)}" if appended else ""
+      await self.session.log(
+          f"worker: nudge {item['kind']}"
+          f" {'appended' if appended else 'skipped'}"
+          f" (tool_rounds={tool_rounds}, work_left={int(item['work_left'])}s)"
+          + detail
+      )
+    return chosen is not None
+
   async def finish(self, why: str, prompt: str | None = None) -> str:
     """Prompts the model for a final summary or verdict without tools.
 
@@ -1484,6 +1721,7 @@ class Agent:
     Returns:
       The final text, or the role's fallback text when the call fails.
     """
+    self.nudge_active = False  # wrapping up: stop checking worker checkpoints
     left = self.remaining()
     if left <= max(MIN_MODEL_SEC, self.stop + 2.0):
       return self._fallback_text()

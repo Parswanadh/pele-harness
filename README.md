@@ -44,7 +44,7 @@ fallback) and logs the traceback to stderr.
 | `taskbridge.py` | Serve-protocol implementation (verbatim from the sample submissions; do not fork). |
 | `submission.yaml` | Model declaration, build command, serve command, and `env` (owned outside this harness implementation; see config below). |
 | `tests/test_preflight.py` | 70 stdlib-only tests: valid/corrupt zip, docx/xlsx/pptx, pdf, ifc, py, json, csv, md placeholders, symlinks, missing files, 90/95 MiB limits, directory freshness, instruction paths, workdir-scan fallback, manifest errors, non-mutation. Proves corrupt inputs fail. |
-| `tests/test_budget.py` | 48 tests: effective budget math, wrap floors, phase thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, ablation switch parsing/plan gating/disabled-state note wording, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe, final message composition, `harness.py` re-exports. |
+| `tests/test_budget.py` | 56 tests: effective budget math, wrap floors, phase thresholds, verifier/repair gating, local-only role overrides, per-role model/effort/tools, mirror toggle, ablation switch parsing/plan gating/disabled-state note wording, worker nudge gating/scheduling/prompt text, compaction threshold, plan/manifest fallback, verifier reply parsing/dedupe, final message composition, `harness.py` re-exports. |
 | `README.md` | This file. |
 
 Copied sample code keeps its Apache-2.0 header; the harness is Apache-2.0.
@@ -207,6 +207,46 @@ before the hard stop. `bash` timeouts are capped by `remaining - max(until,
 stop)` and the evaluator's `exec_timeout_sec`; MCP calls are capped the same
 way.
 
+### Worker early-write checkpoints
+
+A missing deliverable scores 0 even when the task text is otherwise
+impressive, so the worker is pushed to get a complete submission on disk
+early and is reminded during long work phases:
+
+* **Prompt**: `WORKER_SYSTEM` tells the worker to write a first COMPLETE,
+  valid-format version of EVERY deliverable at its exact path early (within
+  its first ~20–30 tool calls), even if the numbers are rough — a missing
+  deliverable scores 0 while an imperfect complete submission earns partial
+  credit — then improve it in place, and to never claim a file was written
+  unless it created it at the exact path and verified it with `ls`/`read`.
+  This text is independent of `DISABLE_PLAN`.
+* **Checkpoints** (worker only, never the verifier): the worker gets at most
+  two one-time user-message nudges during its initial work phase (repair turns
+  do not repeat them):
+  * 45% — when elapsed work time reaches 45% of the worker's work allocation
+    or after 20 tool rounds, whichever comes first:
+    `Checkpoint: about {X} minutes of your work phase remain. If you have not yet written a complete valid-format version of every required deliverable at its exact path, do that now, then improve it. Do not wait until the end.`
+  * 75% — at 75% of the allocation or after 40 tool rounds:
+    `Final stretch: about {X} minutes remain for your work. Make sure every required deliverable exists, opens, and is non-empty; fix the most important gaps first.`
+  * The schedule is computed in seconds from the **worker allocation**:
+    `allocation = start_remaining - work_floor` (the wrap threshold, or the
+    hard stop on very short budgets), so thresholds are 45%/75% of the
+    seconds of work left when the worker starts (after MCP discovery) and
+    `{X}` is the minutes of work time still left before the wrap floor — not
+    wall clock of the whole task.
+  * Nudges are appended as plain `user` messages like the wrap-up prompt;
+    they are **not** model calls and do not count as tool rounds. At most one
+    is appended per check (the latest due checkpoint). A nudge that would
+    land with less than 20 s of work time left before the wrap floor is
+    logged and dropped, so very short budgets do not get useless late nudges
+    and fast smoke/noop tasks never reach a threshold.
+  * Logged as `worker: nudge checkpoint appended (tool_rounds=…, work_left=…s): …`
+    / `worker: nudge final_stretch appended …` (or `skipped`), so evidence
+    JSON/frames show whether and when the reminders fired.
+  * `WORKER_NUDGE=auto` (default) or `1` enables them for the worker;
+    `WORKER_NUDGE=0` disables them (e.g. for a baseline that wants no worker
+    nudges). The verifier never gets nudges regardless of the value.
+
 ## Tools and MCP
 
 * **Worker**: `bash`, `read_file` (optional 1-based `offset`/`limit`),
@@ -309,7 +349,10 @@ are reported as `unresolved` in the final note and no worker repair turn runs.
 `tests/test_budget.py` covers switch parsing, the plan-tool/prompt gating, the
 disabled-state wording in the final note, and the `ablation:` summary line;
 the A0–A4 ladder and the repair/verify combinations were also exercised
-end-to-end with the host mock during development (see Tests).
+end-to-end with the host mock during development (see Tests). The early-write
+language in the worker prompt is always present (it is part of the worker
+role); set `WORKER_NUDGE=0` as well if a baseline should have no loop
+reminders either.
 
 ## Environment variables and configuration
 
@@ -326,6 +369,7 @@ end-to-end with the host mock during development (see Tests).
 | `VERIFIER_MODEL` | unset | **Local only**: verifier model override, honored only for `openai-compatible/` entries. Remove before final submission. |
 | `MIRROR_TOOL_RESULTS` | `auto` | Local-dev tool-result mirror; `auto` = on for `openai-compatible/`, off for `google-cloud/`. |
 | `DISABLE_PLAN`, `DISABLE_PREFLIGHT`, `DISABLE_VERIFY`, `DISABLE_REPAIR` | unset (all stages on) | Ablation switches; `=1` (or `true`/`yes`/`on`) disables that stage. See "Ablation switches". |
+| `WORKER_NUDGE` | `auto` | Worker early-write checkpoints: `auto` or `1` = on for the worker only, `0` = off; the verifier never gets nudges. See "Worker early-write checkpoints". |
 | `PYTHONDONTWRITEBYTECODE` | — | Set `"1"` in `submission.yaml` so the read-only `/opt/harness` gets no `__pycache__` writes. |
 
 ### Local dev configuration (current `submission.yaml`)
@@ -363,7 +407,7 @@ needed):
 ```bash
 python3 -m py_compile serve.py preflight.py harness.py tests/test_preflight.py tests/test_budget.py
 python3 tests/test_preflight.py     # 70 tests, ~10 s (includes 90/96 MiB fixtures)
-python3 tests/test_budget.py        # 48 tests, <1 s
+python3 tests/test_budget.py        # 56 tests, <1 s
 ```
 
 The preflight tests build fixtures in a temp directory and run the real

@@ -57,6 +57,7 @@ for _name in (
     "DISABLE_PREFLIGHT",
     "DISABLE_VERIFY",
     "DISABLE_REPAIR",
+    "WORKER_NUDGE",
 ):
   os.environ.pop(_name, None)
 
@@ -594,6 +595,266 @@ class AblationTests(unittest.TestCase):
     self.assertIn("round 1: verifier disabled -> repair disabled", note)
     self.assertIn("unresolved:", note)
     self.assertIn("G-01", note)
+
+
+class WorkerNudgeTests(unittest.TestCase):
+  """Worker checkpoint-nudge scheduling, gating, and prompt text."""
+
+  def setUp(self) -> None:
+    self._saved_env = os.environ.get("WORKER_NUDGE")
+    self._saved_ablation = dict(serve.ABLATION)
+    os.environ.pop("WORKER_NUDGE", None)
+    serve.ABLATION = serve.parse_ablation({})
+
+  def tearDown(self) -> None:
+    serve.ABLATION = self._saved_ablation
+    if self._saved_env is None:
+      os.environ.pop("WORKER_NUDGE", None)
+    else:
+      os.environ["WORKER_NUDGE"] = self._saved_env
+
+  def test_worker_nudge_gating(self) -> None:
+    self.assertTrue(serve.worker_nudge_enabled("worker", {}))
+    self.assertTrue(
+        serve.worker_nudge_enabled("worker", {"WORKER_NUDGE": "auto"})
+    )
+    for on in ("1", "true", " TRUE ", "yes", "on"):
+      self.assertTrue(
+          serve.worker_nudge_enabled("worker", {"WORKER_NUDGE": on}), on
+      )
+    for off in ("0", "false", "no", "off", "disabled"):
+      self.assertFalse(
+          serve.worker_nudge_enabled("worker", {"WORKER_NUDGE": off}), off
+      )
+    # The verifier never gets nudges, even when WORKER_NUDGE forces them on.
+    for on in ("auto", "1", "true"):
+      self.assertFalse(
+          serve.worker_nudge_enabled("verifier", {"WORKER_NUDGE": on}), on
+      )
+    os.environ["WORKER_NUDGE"] = "0"
+    self.assertFalse(serve.worker_nudge_enabled("worker"))
+    os.environ["WORKER_NUDGE"] = "1"
+    self.assertTrue(serve.worker_nudge_enabled("worker"))
+    os.environ.pop("WORKER_NUDGE")
+
+  def test_plan_from_work_allocation_not_wall_clock(self) -> None:
+    plan = serve.worker_nudge_plan(3600, 1008)
+    self.assertEqual(plan["allocation"], 2592)
+    self.assertEqual(
+        [c["kind"] for c in plan["checkpoints"]],
+        ["checkpoint", "final_stretch"],
+    )
+    self.assertAlmostEqual(plan["checkpoints"][0]["elapsed"], 0.45 * 2592)
+    self.assertAlmostEqual(plan["checkpoints"][1]["elapsed"], 0.75 * 2592)
+    self.assertEqual(
+        [c["rounds"] for c in plan["checkpoints"]], [20, 40]
+    )
+    self.assertEqual(plan["fired"], [False, False])
+    # Allocations never go negative (tiny budgets where the floor is the hard
+    # stop), and the schedule scales with the remaining budget, not task time.
+    self.assertEqual(serve.worker_nudge_plan(30, 30)["allocation"], 0.0)
+    small = serve.worker_nudge_plan(120, 33.6)
+    self.assertAlmostEqual(small["allocation"], 86.4)
+    self.assertAlmostEqual(small["checkpoints"][0]["elapsed"], 0.45 * 86.4)
+    self.assertAlmostEqual(small["checkpoints"][1]["elapsed"], 0.75 * 86.4)
+
+  def test_due_triggers_time_or_tool_rounds(self) -> None:
+    plan = serve.worker_nudge_plan(3600, 1008)
+    self.assertEqual(serve.worker_nudge_due(plan, 0.0, 0, 3600), [])
+    # 45% of the 2592 s allocation: elapsed 1166.4 s, work_left 1425.6 s
+    # (23.76 -> 24 minutes).
+    elapsed = 0.45 * 2592
+    due = serve.worker_nudge_due(plan, elapsed, 0, 3600 - elapsed)
+    self.assertEqual([d["kind"] for d in due], ["checkpoint"])
+    self.assertIn(
+        "Checkpoint: about 24 minutes of your work phase remain.",
+        due[0]["message"],
+    )
+    self.assertIn(
+        "If you have not yet written a complete valid-format version of every"
+        " required deliverable at its exact path, do that now, then improve"
+        " it.",
+        due[0]["message"],
+    )
+    self.assertIn("Do not wait until the end.", due[0]["message"])
+    # Round trigger: 20 tool rounds fires the 45% nudge with no elapsed time.
+    due = serve.worker_nudge_due(plan, 0.0, 20, 3600)
+    self.assertEqual([d["kind"] for d in due], ["checkpoint"])
+    self.assertEqual(due[0]["work_left"], 2592)
+    self.assertEqual(serve.worker_nudge_due(plan, 0.0, 19, 3600), [])
+    # One-time each: once fired, the checkpoint is not due again.
+    plan["fired"][0] = True
+    self.assertEqual(serve.worker_nudge_due(plan, 0.0, 25, 3600), [])
+    # 75% time trigger (45% already fired), work_left 648 s -> 11 minutes.
+    elapsed = 0.75 * 2592
+    due = serve.worker_nudge_due(plan, elapsed, 0, 3600 - elapsed)
+    self.assertEqual([d["kind"] for d in due], ["final_stretch"])
+    self.assertIn(
+        "Final stretch: about 11 minutes remain for your work.",
+        due[0]["message"],
+    )
+    self.assertIn(
+        "Make sure every required deliverable exists, opens, and is non-empty;"
+        " fix the most important gaps first.",
+        due[0]["message"],
+    )
+    # Round trigger: 40 tool rounds fires the 75% nudge when 45% is fired.
+    due = serve.worker_nudge_due(plan, 0.0, 40, 3600)
+    self.assertEqual([d["kind"] for d in due], ["final_stretch"])
+
+  def test_late_checks_are_skipped_on_short_budgets(self) -> None:
+    # B=100 s, floor 30 s -> allocation 70 s. At 45% (elapsed 31.5 s) there are
+    # 38.5 s of work left, so the checkpoint nudge is usable.
+    plan = serve.worker_nudge_plan(100, 30)
+    elapsed = 0.45 * 70
+    due = serve.worker_nudge_due(plan, elapsed, 0, 100 - elapsed)
+    self.assertEqual([d["kind"] for d in due], ["checkpoint"])
+    selected = serve.select_worker_nudge(due)
+    self.assertEqual(selected["chosen"]["kind"], "checkpoint")
+    self.assertEqual(selected["skipped"], [])
+    # At 75% (elapsed 52.5 s) only 17.5 s remain before the wrap floor, which
+    # is below NUDGE_MIN_LEAD_SEC (20 s): the nudge is dropped. The 45%
+    # checkpoint fired earlier in this scenario.
+    plan["fired"][0] = True
+    elapsed = 0.75 * 70
+    due = serve.worker_nudge_due(plan, elapsed, 0, 100 - elapsed)
+    self.assertEqual([d["kind"] for d in due], ["final_stretch"])
+    self.assertLess(due[0]["work_left"], serve.NUDGE_MIN_LEAD_SEC)
+    selected = serve.select_worker_nudge(due)
+    self.assertIsNone(selected["chosen"])
+    self.assertEqual([d["kind"] for d in selected["skipped"]],
+                     ["final_stretch"])
+    # A jump past both thresholds with too little lead time appends nothing.
+    plan2 = serve.worker_nudge_plan(100, 30)
+    due = serve.worker_nudge_due(plan2, 60.0, 0, 40.0)
+    self.assertEqual(
+        [d["kind"] for d in due], ["checkpoint", "final_stretch"]
+    )
+    selected = serve.select_worker_nudge(due)
+    self.assertIsNone(selected["chosen"])
+    self.assertEqual(len(selected["skipped"]), 2)
+    # If both are due with enough lead time, only the later one is appended.
+    plan3 = serve.worker_nudge_plan(3600, 1008)
+    due = serve.worker_nudge_due(plan3, 2000.0, 0, 1600.0)
+    self.assertEqual(
+        [d["kind"] for d in due], ["checkpoint", "final_stretch"]
+    )
+    selected = serve.select_worker_nudge(due)
+    self.assertEqual(selected["chosen"]["kind"], "final_stretch")
+    self.assertEqual([d["kind"] for d in selected["skipped"]],
+                     ["checkpoint"])
+
+  def test_agent_appends_nudges_once_and_logs(self) -> None:
+    agent = serve.Agent(FakeSession(4000), role="worker")
+    self.assertTrue(agent.nudge_enabled)
+    self.assertIsNone(agent.nudge_plan)
+    agent.nudge_plan = serve.worker_nudge_plan(3600, 1008)
+    agent.nudge_active = True
+    # 45% elapsed: budget remaining = 3600 - 1166.4.
+    agent.budget = FixedBudget(3600, 3600 - 0.45 * 2592)
+    self.assertTrue(asyncio.run(agent.check_worker_nudges(0)))
+    self.assertEqual(agent.messages[-1]["role"], "user")
+    self.assertIn(
+        "Checkpoint: about 24 minutes", agent.messages[-1]["content"]
+    )
+    logs = [l for l in agent.session.logs if l.startswith("worker: nudge ")]
+    self.assertEqual(len(logs), 1)
+    self.assertIn("checkpoint appended", logs[0])
+    self.assertIn("tool_rounds=0", logs[0])
+    self.assertIn("work_left=1425s", logs[0])
+    # One-time: the same checkpoint does not fire again.
+    self.assertFalse(asyncio.run(agent.check_worker_nudges(0)))
+    self.assertEqual(
+        len([l for l in agent.session.logs if l.startswith("worker: nudge ")]),
+        1,
+    )
+    # 75% elapsed appends the final-stretch nudge.
+    agent.budget = FixedBudget(3600, 3600 - 0.75 * 2592)
+    self.assertTrue(asyncio.run(agent.check_worker_nudges(0)))
+    self.assertIn(
+        "Final stretch: about 11 minutes remain for your work.",
+        agent.messages[-1]["content"],
+    )
+    logs = [l for l in agent.session.logs if l.startswith("worker: nudge ")]
+    self.assertEqual(len(logs), 2)
+    self.assertIn("final_stretch appended", logs[1])
+    self.assertEqual(agent.nudge_plan["fired"], [True, True])
+
+  def test_agent_tool_round_trigger_and_verifier_exclusion(self) -> None:
+    agent = serve.Agent(FakeSession(4000), role="worker")
+    agent.nudge_plan = serve.worker_nudge_plan(3600, 1008)
+    agent.nudge_active = True
+    # No elapsed time: round 19 does nothing, round 20 fires the 45% nudge.
+    self.assertFalse(asyncio.run(agent.check_worker_nudges(19)))
+    self.assertTrue(asyncio.run(agent.check_worker_nudges(20)))
+    self.assertIn("Checkpoint: about 43 minutes", agent.messages[-1]["content"])
+    # Round 40 fires the 75% nudge (45% already fired).
+    self.assertTrue(asyncio.run(agent.check_worker_nudges(40)))
+    self.assertIn("Final stretch: about 43 minutes", agent.messages[-1]["content"])
+    self.assertEqual(agent.nudge_plan["fired"], [True, True])
+    # Verifier agents never schedule or append nudges.
+    verifier = serve.Agent(FakeSession(4000), role="verifier")
+    self.assertFalse(verifier.nudge_enabled)
+    verifier.nudge_plan = serve.worker_nudge_plan(3600, 1008)
+    verifier.nudge_active = True
+    self.assertFalse(asyncio.run(verifier.check_worker_nudges(20)))
+    self.assertFalse(
+        any("nudge" in log for log in verifier.session.logs)
+    )
+
+  def test_agent_run_schedules_once_for_initial_worker_run_only(self) -> None:
+    async def fake_complete(**kwargs):
+      reply = serve.Reply()
+      reply.text = "done"
+      reply.finish = "stop"
+      return reply
+
+    worker = serve.Agent(FakeSession(4000), role="worker", until=1008)
+    worker.complete = fake_complete
+    self.assertEqual(asyncio.run(worker.run()), "done")
+    self.assertIsNotNone(worker.nudge_plan)
+    self.assertAlmostEqual(worker.nudge_plan["allocation"], 2592, delta=3)
+    self.assertFalse(worker.nudge_active)
+    plan = worker.nudge_plan
+    # A repair continuation (prompt not None) does not reschedule or re-arm.
+    self.assertEqual(asyncio.run(worker.run(prompt="fix gaps")), "done")
+    self.assertIs(worker.nudge_plan, plan)
+    self.assertFalse(worker.nudge_active)
+    # WORKER_NUDGE=0: the worker still runs, but never schedules nudges.
+    os.environ["WORKER_NUDGE"] = "0"
+    disabled = serve.Agent(FakeSession(4000), role="worker")
+    self.assertFalse(disabled.nudge_enabled)
+    disabled.complete = fake_complete
+    self.assertEqual(asyncio.run(disabled.run()), "done")
+    self.assertIsNone(disabled.nudge_plan)
+
+  def test_prompt_early_write_language(self) -> None:
+    prompt = serve.Agent(FakeSession(4000), role="worker").system_prompt("")
+    self.assertIn(
+        "Write a first COMPLETE, valid-format version of EVERY deliverable at"
+        " its exact path early",
+        prompt,
+    )
+    self.assertIn("within your first ~20-30 tool calls", prompt)
+    self.assertIn("a missing deliverable scores 0 while an imperfect complete"
+                  " submission earns partial credit", prompt)
+    self.assertIn("Then improve it in place.", prompt)
+    self.assertIn(
+        "Never claim a file was written unless you created it at the exact"
+        " path; verify with ls/read before finishing.",
+        prompt,
+    )
+    # The early-write language is independent of the plan switch.
+    serve.ABLATION = serve.parse_ablation({"DISABLE_PLAN": "1"})
+    no_plan = serve.Agent(FakeSession(4000), role="worker").system_prompt("")
+    self.assertNotIn("record_plan", no_plan)
+    self.assertIn("partial credit", no_plan)
+    self.assertIn("Never claim a file was written", no_plan)
+    verifier_prompt = serve.Agent(
+        FakeSession(4000), role="verifier"
+    ).system_prompt("")
+    self.assertNotIn("COMPLETE, valid-format", verifier_prompt)
+    self.assertNotIn("Never claim a file", verifier_prompt)
 
 
 class ManifestTests(unittest.TestCase):
