@@ -419,8 +419,73 @@
     "task_budget_sec": 2400.0
    },
    "notes": "host run (bwrap); score from host-grade or 0.0 (no submission)"
+  },
+  "eor-v2c": {
+   "label": "eor 3600s v2c",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "wind-v2c": {
+   "label": "wind 3600s v2c",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "lv-cable-v2c": {
+   "label": "lv-cable 3600s v2c",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "foundation-v2d": {
+   "label": "foundation 3600s v2d",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
+  },
+  "data-center-v2c": {
+   "label": "data-center 3600s v2c",
+   "config": "A4_full",
+   "model": "iceman-contributor-free",
+   "model_calls": null,
+   "tool_calls": null,
+   "budget": {
+    "task_budget_sec": 3600.0
+   },
+   "cost_usd": null,
+   "commit": "",
+   "notes": ""
   }
  },
  "pricing": {},
- "updated_at": "2026-12-16T01:30:31+05:30"
+ "updated_at": "2026-12-16T23:44:46+05:30"
 }

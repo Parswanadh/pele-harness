@@ -10,12 +10,12 @@ subq-savant-1.4-free,app_state_action_missing,App-state action missing,0,0,
 subq-savant-1.4-free,crash_timeout,Crash / timeout,0,0,
 subq-savant-1.4-free,unmeasured,Not run (unmeasured),0,0,
 iceman-contributor-free,misread_drawing_callout,Misread drawing / callout,8,1,roof-deck-design
-iceman-contributor-free,wrong_code_clause,Wrong code clause,2,1,cooling-water-flush-plan
-iceman-contributor-free,calculation_error,Calculation / method error,22,6,data-hall-mep-routing;mv-conveyance-study;data-hall-device-takeoff;cooling-water-flush-plan;seismic-diaphragm-shear;roof-deck-design
+iceman-contributor-free,wrong_code_clause,Wrong code clause,4,2,eor-review-corrections;cooling-water-flush-plan
+iceman-contributor-free,calculation_error,Calculation / method error,24,7,data-hall-mep-routing;eor-review-corrections;mv-conveyance-study;data-hall-device-takeoff;cooling-water-flush-plan;seismic-diaphragm-shear;roof-deck-design
 iceman-contributor-free,unit_error,Unit error,1,1,data-hall-mep-routing-offset
-iceman-contributor-free,stopped_early,Stopped early,4,1,wind-diaphragm-shear
-iceman-contributor-free,missing_deliverable,Missing deliverable,16,3,heat-rejection-life-cycle-cost;wind-diaphragm-shear;roof-deck-design
-iceman-contributor-free,format_error,Format error,12,5,mv-conveyance-study;division-26-specifications;cooling-water-flush-plan;seismic-diaphragm-shear;roof-deck-design
+iceman-contributor-free,stopped_early,Stopped early,7,3,foundation-strategy;wind-diaphragm-shear;lv-cable-sizing
+iceman-contributor-free,missing_deliverable,Missing deliverable,19,5,foundation-strategy;heat-rejection-life-cycle-cost;wind-diaphragm-shear;roof-deck-design;lv-cable-sizing
+iceman-contributor-free,format_error,Format error,13,6,data-center-site-model;mv-conveyance-study;division-26-specifications;cooling-water-flush-plan;seismic-diaphragm-shear;roof-deck-design
 iceman-contributor-free,app_state_action_missing,App-state action missing,0,0,
 iceman-contributor-free,crash_timeout,Crash / timeout,7,7,fire-test-validation-memo;eor-review-corrections;foundation-strategy;data-center-site-model;frame-extension-method;wind-diaphragm-shear;lv-cable-sizing
 iceman-contributor-free,unmeasured,Not run (unmeasured),12,12,engineers-estimate-check;footing-settlement-verification;solar-supplemental-review;solar-witness-test-package;fire-solve-convergence;les-mesh-resolution;fill-compaction-acceptance;shoring-design-verification;emergency-spillway-check;pre-application-capacity-response;permission-to-operate-memo;backfeed-energization-reply

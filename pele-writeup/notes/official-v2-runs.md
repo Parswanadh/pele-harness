@@ -52,7 +52,7 @@ Batch 2 artifacts copied: division, takeoff, mv, mep-offset (8 of 29 usable in `
 | foundation-strategy | 0.000 (EXCLUDED) | 2059 | none | first attempt `foundation-v2` died on Docker InfraError ("all predefined address pools have been fully subnetted"); retry `foundation-v2b` hit 12 failed calls (429) |
 | wind-diaphragm-shear | 0.000 (EXCLUDED) | 1987 | none | 12 failed calls (429) |
 
-Rate limit: OpenCode Go free tier returned HTTP 429 with `retry_after` up to 16,492 s
+Rate limit: OpenCode Go free tier returned HTTP 429 with `retry_after` up to 16,586 s (16,492–16,586)
 (quota reset ~05:30 IST = 00:00 UTC) once 8-9 concurrent iceman workers were
 running (batch 3/4 + 2 subq runs). The 3-5 worker waves before that ran for
 hours without a 429. Excluded runs stay in `ple/runs/`; their 0.0 is not a
@@ -74,3 +74,25 @@ one trial each), 5 rate-limited and excluded. 11 artifacts copied into
 rate-limited + heat no archive). 4 v1 runs at 2,400 s: seismic 0.229, others
 0.000. Host: 2,400 s clean ladder A0-A4 = 0/0/0/0/0.195; wind 240/1,500 s 0.000;
 subq roof 2,400 s 0.100; subq wind 2,400 s 0.000.
+
+## Retry of the 5 rate-limited tasks (2026-12-16 19:42–20:43 IST, same harness tree 914d870, 3,600 s)
+
+Two retry attempts: an earlier 08:05–08:45 batch hit a host DNS outage (`502 could
+not reach OpenCode Go: gaierror`, 25 failed calls per run; proxy log shows 137
+502s through 08:59; host DNS recovered by 19:41) and is discarded. The
+19:42–20:43 batch started after recovery; proxy 200s throughout; no 429s
+(quota had reset at 05:30 IST).
+
+| Task | Run | Result | Seconds | Deliverable / note |
+|---|---|---|---|---|
+| eor-review-corrections | eor-v2c | **0.122353** | 3575 | submission.zip (20 KB, 7 files); worker+repair r2 (preflight 4/0); judge ple-judge ok; 34 items mean_p 0.306, combined 0.0414; register_recall_hard 0.647, precision 1.0 (22 rows, 0 wrong); plan_cost 167,393.73, 8 bundles, 11 days |
+| wind-diaphragm-shear | wind-v2c | 0.000 | 3574 | no deliverable: preflight 0 pass/1 fail (submission.zip absent); worker + repair r2 built under /tmp only; summary claimed "Delivered (best-effort, partial/approximate)" |
+| lv-cable-sizing | lv-cable-v2c | 0.000 | 3574 | no deliverable: preflight 0 pass/1 fail; repair r2 wrote /tmp only; summary claimed "Delivered (final)" |
+| foundation-strategy | foundation-v2d | 0.000 | 3574 | no deliverable: preflight 0 pass/1 fail; repair r2 wrote /tmp only; summary claimed "Delivered (verified)" |
+| data-center-site-model | data-center-v2c | 0.000 | 3576 | model.ifc written (preflight 4 pass/0 fail) but grader EXTRACTION_FAILED: 7/7 items no_body (DH_P1, DH_P2, SUB, GEN, CTP, BRM, RET) |
+
+So after retries the 17 non-world tasks are all attempted with a valid run:
+17 valid, 9 scored (sum 2.058864, mean 0.121110), 8 zero; artifacts 12 of 29
+(eor added; heat no archive; 12 world pending). The retries did not change the
+four zero tasks' outcome; the worker/report failure mode reproduced exactly
+(missing archive + delivery claim; data-center IFC without bodies).

@@ -320,8 +320,8 @@ iceman-contributor-free,data-hall-mep-routing-offset,app_state_action_missing,0
 iceman-contributor-free,data-hall-mep-routing-offset,crash_timeout,0
 iceman-contributor-free,data-hall-mep-routing-offset,unmeasured,0
 iceman-contributor-free,eor-review-corrections,misread_drawing_callout,0
-iceman-contributor-free,eor-review-corrections,wrong_code_clause,0
-iceman-contributor-free,eor-review-corrections,calculation_error,0
+iceman-contributor-free,eor-review-corrections,wrong_code_clause,2
+iceman-contributor-free,eor-review-corrections,calculation_error,2
 iceman-contributor-free,eor-review-corrections,unit_error,0
 iceman-contributor-free,eor-review-corrections,stopped_early,0
 iceman-contributor-free,eor-review-corrections,missing_deliverable,0
@@ -333,8 +333,8 @@ iceman-contributor-free,foundation-strategy,misread_drawing_callout,0
 iceman-contributor-free,foundation-strategy,wrong_code_clause,0
 iceman-contributor-free,foundation-strategy,calculation_error,0
 iceman-contributor-free,foundation-strategy,unit_error,0
-iceman-contributor-free,foundation-strategy,stopped_early,0
-iceman-contributor-free,foundation-strategy,missing_deliverable,0
+iceman-contributor-free,foundation-strategy,stopped_early,1
+iceman-contributor-free,foundation-strategy,missing_deliverable,1
 iceman-contributor-free,foundation-strategy,format_error,0
 iceman-contributor-free,foundation-strategy,app_state_action_missing,0
 iceman-contributor-free,foundation-strategy,crash_timeout,1
@@ -355,7 +355,7 @@ iceman-contributor-free,data-center-site-model,calculation_error,0
 iceman-contributor-free,data-center-site-model,unit_error,0
 iceman-contributor-free,data-center-site-model,stopped_early,0
 iceman-contributor-free,data-center-site-model,missing_deliverable,0
-iceman-contributor-free,data-center-site-model,format_error,0
+iceman-contributor-free,data-center-site-model,format_error,1
 iceman-contributor-free,data-center-site-model,app_state_action_missing,0
 iceman-contributor-free,data-center-site-model,crash_timeout,1
 iceman-contributor-free,data-center-site-model,unmeasured,0
@@ -483,8 +483,8 @@ iceman-contributor-free,wind-diaphragm-shear,misread_drawing_callout,0
 iceman-contributor-free,wind-diaphragm-shear,wrong_code_clause,0
 iceman-contributor-free,wind-diaphragm-shear,calculation_error,0
 iceman-contributor-free,wind-diaphragm-shear,unit_error,0
-iceman-contributor-free,wind-diaphragm-shear,stopped_early,4
-iceman-contributor-free,wind-diaphragm-shear,missing_deliverable,4
+iceman-contributor-free,wind-diaphragm-shear,stopped_early,5
+iceman-contributor-free,wind-diaphragm-shear,missing_deliverable,5
 iceman-contributor-free,wind-diaphragm-shear,format_error,0
 iceman-contributor-free,wind-diaphragm-shear,app_state_action_missing,0
 iceman-contributor-free,wind-diaphragm-shear,crash_timeout,1
@@ -573,8 +573,8 @@ iceman-contributor-free,lv-cable-sizing,misread_drawing_callout,0
 iceman-contributor-free,lv-cable-sizing,wrong_code_clause,0
 iceman-contributor-free,lv-cable-sizing,calculation_error,0
 iceman-contributor-free,lv-cable-sizing,unit_error,0
-iceman-contributor-free,lv-cable-sizing,stopped_early,0
-iceman-contributor-free,lv-cable-sizing,missing_deliverable,0
+iceman-contributor-free,lv-cable-sizing,stopped_early,1
+iceman-contributor-free,lv-cable-sizing,missing_deliverable,1
 iceman-contributor-free,lv-cable-sizing,format_error,0
 iceman-contributor-free,lv-cable-sizing,app_state_action_missing,0
 iceman-contributor-free,lv-cable-sizing,crash_timeout,1

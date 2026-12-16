@@ -532,68 +532,81 @@ smoke/MCP/cancel stages in Docker.
 
 ## Evidence and dev runs
 
-Raw evidence lives in `pele-writeup/` at the repository root: `figures/`
-(architecture, score-vs-cost, failure breakdown, cover), `evidence/
-failures.csv` (triaged failure incidents), `evidence/runs/` (per-run results
-and meta wrapped for the figure scripts), `evidence/host-runs/` and
-`evidence/host-grade/` (host-side bwrap runs and independent re-grades),
-`evidence/runs_index.json`, `notes/` (verification records). The Kaggle
-writeup text itself is submitted on Kaggle; `pele-writeup/writeup.md` is the
-source copy and is deliberately not committed so the commit SHA in its header
-can name the commit that contains everything else (harness, `submission.yaml`,
-`artifacts/`, evidence and figures).
+Raw evidence lives in `pele-writeup/` at the repository root (copied from the
+workspace): `figures/` (architecture, score-vs-cost, failure breakdown, cover),
+`evidence/failures.csv` (triaged failure incidents), `evidence/runs/` (per-run
+results + meta wrapped for the figure scripts; 38 runs), `evidence/host-runs/`
+and `evidence/host-grade/` (host-side bwrap runs and independent re-grades),
+`evidence/runs_index.json`, `notes/` (verification records). The Kaggle writeup
+text itself is submitted on Kaggle; `pele-writeup/writeup.md` (source copy) is
+deliberately not committed so the commit SHA in its header can name the commit
+that contains everything else (harness, `submission.yaml`, `artifacts/`,
+evidence and figures).
 
-**Official Docker dev runs** (`eval/run.py`, local proxy; worker/verifier
-`iceman-contributor-free`, judge `ple-judge` = `subq-savant-1.4-free`; harness
-`914d870`). v1 = 2,400 s, old shares; v2 = 3,600 s, shares 0.40/0.30/0.12/0.05.
-All 17 non-world tasks were attempted in v2; 12 runs are valid (8 scored, 4
-zero), 5 were lost to the free tier's HTTP 429 rate limit (retry-after
-16,492 s) after 8-9 concurrent workers and are excluded from claims.
+**Official Docker dev runs** (`eval/run.py`, local proxy, harness `914d870`,
+local-dev `submission.yaml`; worker/verifier `iceman-contributor-free`, judge
+`ple-judge` = `subq-savant-1.4-free`). v1 = 2,400 s, old shares; v2 = 3,600 s,
+shares 0.40/0.30/0.12/0.05. All 17 non-world dev tasks have a valid v2/v2c run:
+9 scored, 8 zero, mean over 17 = 0.121 (one trial each; sum 2.058864):
 
-| Task | v1 (2,400 s) | v2 (3,600 s) | v2 artifact |
+| Task | v1 (2,400 s) | v2/v2c (3,600 s) | artifact |
 |---|---|---|---|
-| roof-deck-design | 0.000 | **0.174** | submission.zip (repair r1 wrote it) |
-| cooling-water-flush-plan | — | **0.164** | submission.zip (worker wrote; repair improved) |
-| seismic-diaphragm-shear | **0.229** | **0.165** | submission.zip (worker wrote 5 files; repair zipped) |
+| roof-deck-design | 0.000 | **0.174** | submission.zip (repair r1) |
+| cooling-water-flush-plan | — | **0.164** | submission.zip (worker; repair improved) |
+| seismic-diaphragm-shear | **0.229** | **0.165** | submission.zip (repair zipped 5 worker files) |
 | division-26-specifications | — | **0.126** | submission.zip |
 | mv-conveyance-study | — | **0.114** | submission.zip |
-| landscape-sheet-revision | — | **0.429** | submission.zip |
+| landscape-sheet-revision | — | **0.429** | submission.zip (docx) |
 | fire-test-validation-memo | — | **0.413** | submission.zip (docx memo) |
 | frame-extension-method | — | **0.352** | submission.zip |
-| data-hall-mep-routing | 0.000 | 0.000 | solution.py (`ERR_CLASH`: 89 / 348 clashes) |
-| data-hall-device-takeoff | — | 0.000 | submission.zip (zero/placeholder quantities) |
-| heat-rejection-life-cycle-cost | — | 0.000 | none (repair never wrote the archive) |
-| data-hall-mep-routing-offset | — | 0.000 | solution.py (IFC unit-inconsistent, `ERR_VALIDATE`) |
-| wind-diaphragm-shear | 0.000 | excluded (429) | none |
-| eor-review-corrections | — | excluded (429) | none |
-| lv-cable-sizing | — | excluded (429) | none |
-| foundation-strategy | — | excluded (429; first attempt died on Docker network-pool exhaustion) | none |
-| data-center-site-model | — | excluded (429) | none |
+| eor-review-corrections | — | **0.122** | submission.zip (7 files); judge: 34 items mean_p 0.306, register recall 0.647, precision 1.0, plan cost $167k, 8 bundles, 11 days |
+| data-hall-mep-routing | 0.000 | 0.000 | solution.py (`ERR_CLASH`: 348 clashes) |
+| data-hall-device-takeoff | — | 0.000 | submission.zip (placeholder quantities) |
+| heat-rejection-life-cycle-cost | — | 0.000 | none (no archive) |
+| data-hall-mep-routing-offset | — | 0.000 | solution.py (`ERR_VALIDATE`, unit-inconsistent IFC) |
+| wind-diaphragm-shear | 0.000 | 0.000 | none (worker+repair built in /tmp; summary claimed "Delivered (best-effort)") |
+| lv-cable-sizing | — | 0.000 | none (summary claimed "Delivered (final)") |
+| foundation-strategy | — | 0.000 | none (summary claimed "Delivered (verified)") |
+| data-center-site-model | — | 0.000 | model.ifc (grader `EXTRACTION_FAILED`: 7/7 bodies missing) |
 
-Mean over the twelve valid 3,600 s runs: 0.161 (single trial each). Host
-re-grades of the roof, cooling and seismic v2 artifacts reproduce the Docker
-rewards (byte-identical for roof and cooling; identical score fields for
-seismic). `landscape`, `fire-test` and `frame-ext` were scored before/around
-the 429 wave; their verifier rounds are noted in `evidence/failures.csv`.
+First attempts of the last five tasks hit free-tier HTTP 429 after 8-9
+concurrent workers (retry-after up to 16,586 s; `retry_after` 16,492-16,586) or
+a host DNS outage (502 `gaierror`); they were retried in fresh runs (`*-v2c`,
+`foundation-v2d`) after the quota reset with no 429s. The 5 rate-limited first
+attempts are recorded as `crash_timeout` rows in `evidence/failures.csv`; the
+retries produced the outcomes above and are the runs counted in the mean.
+
+Host re-grades of the roof, cooling and seismic v2 artifacts reproduce the
+Docker rewards (roof/cooling byte-identical; seismic identical score fields).
+`artifacts/` carries 13 of 29 task folders (all 13 non-world folders that have
+a deliverable; 12 world tasks unmeasured; wind/lv-cable/foundation no
+deliverable; heat none).
 
 **Cross-model.** `subq-savant-1.4-free` with `MIRROR_TOOL_RESULTS=auto` and an
 iceman verifier: `roof-deck-design` 2,400 s -> 0.100 at 1.30 M tokens (iceman:
 0.195 at 2.44 M); `wind-diaphragm-shear` 900 s -> 0.000 (0 files), 2,400 s ->
 0.000 at 2.05 M (no archive). `muse-ember-1.1-free` only passed a probe.
 
+**World tasks (12).** Not measured. `emergency-spillway-check` and
+`les-mesh-resolution` were attempted: their 9.3 GB images build (~40 min) with
+`docker build --network host` (default container bridge measured 38 KB/s vs
+3 MB/s host), but Harbor's per-trial `docker compose build` over that bridge
+failed (`RuntimeError: Docker compose command failed`), so no world trial
+completed. Scripts/notes: `notes/official-v2-runs.md`.
+
 **Host-side runs** (`tools/run_host_task.sh` + `tools/host_grade.py`, bwrap):
 `wind-diaphragm-shear` 240 s / 1,500 s -> 0.000; `roof-deck-design` clean
-2,400 s ablation ladder A0/A1/A2/A3/A4 = 0.000/0.000/0.000/0.000/**0.195** (A4
-worker wrote the archive; verifier 6 gaps -> repair r1 -> 7 gaps; single trial
-each); v1 1,800 s ladder (revision-confounded, kept for audit only) A0 0.000,
+2,400 s ladder A0/A1/A2/A3/A4 = 0.000/0.000/0.000/0.000/**0.195** (A4 worker
+wrote the archive; verifier 6 gaps -> repair r1 -> 7 gaps; single trial each);
+v1 1,800 s ladder (revision-confounded, kept for audit only) A0 0.000,
 A1 0.179, A2 0.000, A3 0.000, A4 0.193.
 
-**Coverage limits.** 12 world/MCP tasks (multi-GB images) are unmeasured and
-marked "not run" in Figure 3; 5 non-world runs were rate-limited; heat produced
-no artifact. `artifacts/` has 11 of 29 task folders (11 usable). Artifacts came
-from the documented local free model (`openai-compatible/iceman-contributor-free`
-worker/verifier; judge `ple-judge` = `subq-savant-1.4-free`; one artifact,
-landscape, from the same harness). The final commit switches `model_api` to
+**Coverage limits.** 12 world tasks are unmeasured and marked "not run" in
+Figure 3; two were attempted and blocked by the Docker bridge above.
+`artifacts/` has 13 of 29 task folders. Artifacts came from the documented
+local free model (`openai-compatible/iceman-contributor-free` worker/verifier;
+judge `ple-judge` = `subq-savant-1.4-free`; landscape, fire-test and eor were
+scored by that judge). The final commit switches `model_api` to
 `google-cloud/claude-opus-5-5` and removes local-only overrides, as the
 overview permits; that changes the harness digest and `kit` reports it as a
 warning. Sponsor-model access was blocked (no GCP billing; free-tier quota 0),
