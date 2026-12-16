@@ -66,22 +66,26 @@ harness verdict.
 | wind-diaphragm-shear | 2400 s | 0.000 (v1 2,400 s official; repair failed) | 0.000 (2.05 M tokens, 44 calls, no archive) | subq verifier round was iceman -> 429; repair used subq |
 | wind-diaphragm-shear | 900 s | 0.000 (host 1,500 s) | 0.000 (574 k tokens, 17 calls, 0 files) | pre-mirror baseline |
 
-## Final state (2026-12-16 01:35 IST)
+## Final state (2026-12-16 23:55 IST)
 
-17 v2 runs over the 17 non-world tasks: 12 valid (8 scored, 4 zero; mean 0.161,
-one trial each), 5 rate-limited and excluded. 11 artifacts copied into
-`pele-harness/artifacts/` (11 of 29 usable; missing 18 = 12 world + 5
-rate-limited + heat no archive). 4 v1 runs at 2,400 s: seismic 0.229, others
-0.000. Host: 2,400 s clean ladder A0-A4 = 0/0/0/0/0.195; wind 240/1,500 s 0.000;
-subq roof 2,400 s 0.100; subq wind 2,400 s 0.000.
+Superseded the 01:35 snapshot below: after the retry batch all 17 non-world tasks
+have a valid run — 17 valid, 9 scored (sum 2.058864, mean 0.121110), 8 zero;
+13 artifacts of 29 (12 world unmeasured; wind/lv-cable/foundation no deliverable;
+heat no archive); 4 v1 runs at 2,400 s (seismic 0.229, others 0.000); host clean
+2,400 s ladder A0-A4 = 0/0/0/0/0.195; subq roof 2,400 s 0.100, wind 0.000.
 
 ## Retry of the 5 rate-limited tasks (2026-12-16 19:42–20:43 IST, same harness tree 914d870, 3,600 s)
 
-Two retry attempts: an earlier 08:05–08:45 batch hit a host DNS outage (`502 could
-not reach OpenCode Go: gaierror`, 25 failed calls per run; proxy log shows 137
-502s through 08:59; host DNS recovered by 19:41) and is discarded. The
-19:42–20:43 batch started after recovery; proxy 200s throughout; no 429s
-(quota had reset at 05:30 IST).
+Two retry attempts: an earlier 08:05:57–09:00:12 IST batch (`*-v2b`, plus
+`spillway-v2b`/`les-v2b`) hit a host DNS outage (`502 could not reach OpenCode
+Go: gaierror`; data-center-v2b 15 failed calls, others 25; proxy log 133
+`-> 502` lines 08:42:18–08:59:35; host DNS recovered by 19:41) and is
+discarded. The 19:42–20:43 batch (`*-v2c`, `foundation-v2d`) started after
+recovery; proxy log shows six transient 429s (19:42:26, 19:45:06, 19:47:04,
+20:06:36, 20:20:37, 20:21:03; retry_after 7–11 s) and one 502 (19:44:41), all
+absorbed by backoff: 7 failed calls across lv-cable (3), foundation (2), eor
+(1), data-center (1), wind (0); every run still finished valid (quota had
+reset at 05:30 IST).
 
 | Task | Run | Result | Seconds | Deliverable / note |
 |---|---|---|---|---|
@@ -91,8 +95,41 @@ not reach OpenCode Go: gaierror`, 25 failed calls per run; proxy log shows 137
 | foundation-strategy | foundation-v2d | 0.000 | 3574 | no deliverable: preflight 0 pass/1 fail; repair r2 wrote /tmp only; summary claimed "Delivered (verified)" |
 | data-center-site-model | data-center-v2c | 0.000 | 3576 | model.ifc written (preflight 4 pass/0 fail) but grader EXTRACTION_FAILED: 7/7 items no_body (DH_P1, DH_P2, SUB, GEN, CTP, BRM, RET) |
 
-So after retries the 17 non-world tasks are all attempted with a valid run:
-17 valid, 9 scored (sum 2.058864, mean 0.121110), 8 zero; artifacts 12 of 29
-(eor added; heat no archive; 12 world pending). The retries did not change the
+After retries the 17 non-world tasks are all attempted with a valid run:
+17 valid, 9 scored (sum 2.058864, mean 0.121110), 8 zero; artifacts 13 of 29
+(eor and data-center added; heat no archive; 12 world unmeasured). The retries did not change the
 four zero tasks' outcome; the worker/report failure mode reproduced exactly
 (missing archive + delivery claim; data-center IFC without bodies).
+
+## World tasks (12): unmeasured; spillway and les attempted
+
+`emergency-spillway-check` and `les-mesh-resolution` were attempted twice each
+(`spillway-v2`, `spillway-v2b`, `spillway-v2c`, `les-v2`, `les-v2b`; all 0.0 /
+not built / not exported). Their environment images (~9.3 GB as reported by
+`docker images`; `inspect.Size` 2.38 GB compressed) are built from
+`environment/Dockerfile` + ~40-100 MB context with libreoffice, tesseract,
+uv-managed MCP servers and a Python/runtime venv.
+
+- `docker build --network host` works: spillway image built 20:10:02–21:06
+  (~56 min; layers cached after that); the les host build (`--network host`,
+  builder-stage ENV only) was still at `builder 24/27` at 23:43 and was
+  cancelled (`BUILD_EXIT=130`; no les image).
+- Harbor's per-trial `docker compose build` (KitDockerEnvironment, buildx
+  bake over the default container bridge) is the blocker: container bridge
+  internet downloads measured ~26–38 KB/s vs ~3 MB/s host (`docker run`
+  speedtests, 20:07 and 23:41), so `uv`/pip stages fail or time out.
+  - `spillway-v2c` attempt1 (23:27:13–23:38:50): `RuntimeError: Docker compose
+    command failed`; build failed at `meson==1.2.1` → pandas build in the
+    UV_GITHUB_TOKEN builder stage.
+  - attempt2 (23:39:01–~23:44): compose `cp main:...` "no container found for
+    service main" / result `CancelledError`; process was killed during the
+    still-running bake (prefix `phy`? see `attempt2/harbor.log`).
+- `spillway-v2c`/`les-v2b` also had `_built` verifier-image builds fail
+  before the host-network workaround (`echo "unknown profile: $PROFILE_FILE"`
+  was the truncated failing RUN command; the real failures were pip/uv read
+  timeouts during the 08:29–08:59 DNS outage).
+- No world trial produced a score or artifact. Fix path: pre-populate the
+  BuildKit cache with a host-network build of the unmodified context, or fix
+  container-bridge throughput / run compose build with host networking, then
+  rerun `eval/run.py`; the host-network spillway image tag is
+  `plebench-task-emergency-spillway-check:b320148b11f48aa199e8`.

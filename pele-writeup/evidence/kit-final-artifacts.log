@@ -1,13 +1,13 @@
-artifacts/: 11 of 29 dev tasks usable, 18 missing
-  warning  18 of 29 dev tasks have no folder and count 0: eor-review-corrections, foundation-strategy, data-center-site-model, engineers-estimate-check, footing-settlement-verification and 13 more
-  warning  the harness changed after these artifacts were made (changed since the run: README.md, pele-writeup/README.md, pele-writeup/check_wordcount.py, pele-writeup/evidence-schema.md, pele-writeup/evidence/failures.calibration.csv and 48 more): the reproduction run checks whether this harness gets similar scores
+artifacts/: 13 of 29 dev tasks usable, 16 missing
+  warning  16 of 29 dev tasks have no folder and count 0: foundation-strategy, engineers-estimate-check, footing-settlement-verification, solar-supplemental-review, solar-witness-test-package and 11 more
+  warning  the harness changed after these artifacts were made (changed since the run: README.md, pele-writeup/README.md, pele-writeup/check_wordcount.py, pele-writeup/evidence-schema.md, pele-writeup/evidence/failures.calibration.csv and 50 more): the reproduction run checks whether this harness gets similar scores
   ok       data-hall-mep-routing  (1 file(s), 0.4 MiB)
   ok       fire-test-validation-memo  (1 file(s), 0.6 MiB)
   ok       data-hall-mep-routing-offset  (1 file(s), 0.5 MiB)
-  missing  eor-review-corrections
+  ok       eor-review-corrections  (1 file(s), 0.6 MiB)
   missing  foundation-strategy
   ok       landscape-sheet-revision  (1 file(s), 0.5 MiB)
-  missing  data-center-site-model
+  ok       data-center-site-model  (1 file(s), 0.3 MiB)
   missing  engineers-estimate-check
   missing  footing-settlement-verification
   missing  solar-supplemental-review
@@ -30,3 +30,4 @@ artifacts/: 11 of 29 dev tasks usable, 18 missing
   missing  permission-to-operate-memo
   missing  backfeed-energization-reply
   missing  lv-cable-sizing
+EXIT=0
